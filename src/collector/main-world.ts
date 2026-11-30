@@ -2,6 +2,7 @@
   const CHANNEL = 'AM_LYRICS_COLLECTOR_V1';
   const TIME_THROTTLE_MS = 500;
   const SEEK_DRIFT_THRESHOLD_SEC = 1.5;
+  const BACKOFF_DELAYS_MS = [500, 1000, 2000, 4000, 8000, 15000, 30000];
 
   const win = window as unknown as Record<string, unknown>;
   if (typeof win.__amLyricsMainTeardown === 'function') {
@@ -14,8 +15,9 @@
 
   let attachedInstance: Record<string, unknown> | null = null;
   let detachMusicKitListeners: (() => void) | null = null;
-  let pollTimer: number | null = null;
-  let slowPollTimer: number | null = null;
+  let backoffTimer: number | null = null;
+  let backoffIndex = 0;
+  let pipOpen = false;
   let lastEmitAtMs = 0;
   let lastTrackKey = '';
   let lastIsPlaying: boolean | null = null;
@@ -48,27 +50,14 @@
     if (!item) return null;
     const attrs = (item.attributes ?? {}) as Record<string, unknown>;
     const pp = (attrs.playParams ?? item.playParams ?? null) as Record<string, unknown> | null;
+    const pickStr = (a: unknown, b: unknown) =>
+      typeof a === 'string' ? a : typeof b === 'string' ? b : null;
     return {
       id: typeof item.id === 'string' ? item.id : null,
       type: typeof item.type === 'string' ? item.type : null,
-      title:
-        typeof attrs.name === 'string'
-          ? attrs.name
-          : typeof item.title === 'string'
-            ? item.title
-            : null,
-      artistName:
-        typeof attrs.artistName === 'string'
-          ? attrs.artistName
-          : typeof item.artistName === 'string'
-            ? item.artistName
-            : null,
-      albumName:
-        typeof attrs.albumName === 'string'
-          ? attrs.albumName
-          : typeof item.albumName === 'string'
-            ? item.albumName
-            : null,
+      title: pickStr(attrs.name, item.title),
+      artistName: pickStr(attrs.artistName, item.artistName),
+      albumName: pickStr(attrs.albumName, item.albumName),
       durationInMillis:
         typeof attrs.durationInMillis === 'number' ? attrs.durationInMillis : null,
       playParams: pp
@@ -104,19 +93,26 @@
     }
   }
 
+  function clearBackoffTimer() {
+    if (backoffTimer !== null) {
+      window.clearTimeout(backoffTimer);
+      backoffTimer = null;
+    }
+  }
+
   function emitSnapshot(eventName: string, force: boolean, eventTimeSec?: number) {
     const now = Date.now();
     const mk = attachedInstance ?? getMusicKitInstance();
-    const audio = readAudioTiming();
-    const mediaSession = readMediaSession();
 
-    let payload: Record<string, unknown>;
+    let rawItem: ReturnType<typeof readRawItem> = null;
+    let mediaSession: ReturnType<typeof readMediaSession> = null;
     let trackSig = '';
     let isPlaying = false;
     let currentTimeSec: number | null = null;
+    let audio: { currentTime: number | null; duration: number | null } | null = null;
 
     if (mk) {
-      const rawItem = readRawItem(mk.nowPlayingItem as Record<string, unknown> | null | undefined);
+      rawItem = readRawItem(mk.nowPlayingItem as Record<string, unknown> | null | undefined);
       isPlaying = Boolean(mk.isPlaying);
       currentTimeSec =
         typeof eventTimeSec === 'number' && Number.isFinite(eventTimeSec)
@@ -124,46 +120,21 @@
           : typeof mk.currentPlaybackTime === 'number' && Number.isFinite(mk.currentPlaybackTime)
             ? (mk.currentPlaybackTime as number)
             : null;
-      const durationSec =
-        typeof mk.currentPlaybackDuration === 'number' && Number.isFinite(mk.currentPlaybackDuration)
-          ? (mk.currentPlaybackDuration as number)
-          : null;
-
       trackSig = `${rawItem?.playParams?.catalogId ?? ''}|${rawItem?.id ?? ''}|${rawItem?.title ?? ''}`;
-      payload = {
-        source: 'musickit',
-        eventName,
-        observedAtMs: now,
-        storefront: readStorefront(mk),
-        isPlaying,
-        currentTimeSec,
-        durationSec,
-        audioCurrentTimeSec: audio.currentTime,
-        audioDurationSec: audio.duration,
-        item: rawItem,
-        mediaSession: null,
-      };
     } else {
+      mediaSession = readMediaSession();
       isPlaying = navigator.mediaSession?.playbackState === 'playing';
-      currentTimeSec = audio.currentTime;
       trackSig = `ms|${mediaSession?.title ?? ''}|${mediaSession?.artist ?? ''}`;
-      payload = {
-        source: mediaSession?.title ? 'mediaSession' : 'none',
-        eventName,
-        observedAtMs: now,
-        storefront: readStorefront(null),
-        isPlaying,
-        currentTimeSec,
-        durationSec: audio.duration,
-        audioCurrentTimeSec: audio.currentTime,
-        audioDurationSec: audio.duration,
-        item: null,
-        mediaSession,
-      };
     }
 
     const trackChanged = trackSig !== lastTrackKey;
     const playStateChanged = isPlaying !== lastIsPlaying;
+
+    // Steady-state fallback polls never emit unless track or play state actually changed.
+    if (eventName === 'fallbackPoll' && !trackChanged && !playStateChanged) {
+      return;
+    }
+
     // Account for wall-clock elapsed time while playing so background throttling does not look like a seek.
     const elapsedSec =
       isPlaying && lastIsPlaying === true && lastEmitAtMs > 0
@@ -177,19 +148,65 @@
       expectedTimeSec !== null &&
       Math.abs(currentTimeSec - expectedTimeSec) >= SEEK_DRIFT_THRESHOLD_SEC;
 
-    if (!force && !trackChanged && !playStateChanged && !jumped && now - lastEmitAtMs < TIME_THROTTLE_MS) {
-      return;
+    // When PiP is closed, drop steady-state time ticks completely to avoid DOM queries and message churn.
+    if (!force && !trackChanged && !playStateChanged && !jumped) {
+      if (!pipOpen || now - lastEmitAtMs < TIME_THROTTLE_MS) {
+        return;
+      }
+    }
+
+    // Defer DOM <audio> scan until an emission is actually required.
+    audio = readAudioTiming();
+    if (!mk) {
+      currentTimeSec = audio.currentTime;
     }
 
     const finalEventName = jumped && eventName === 'playbackTimeDidChange' ? 'seekDetected' : eventName;
-    payload.eventName = finalEventName;
+    const durationSec = mk
+      ? typeof mk.currentPlaybackDuration === 'number' && Number.isFinite(mk.currentPlaybackDuration)
+        ? (mk.currentPlaybackDuration as number)
+        : null
+      : audio.duration;
+
+    const payload: Record<string, unknown> = mk
+      ? {
+          source: 'musickit',
+          eventName: finalEventName,
+          observedAtMs: now,
+          storefront: readStorefront(mk),
+          isPlaying,
+          currentTimeSec,
+          durationSec,
+          audioCurrentTimeSec: audio.currentTime,
+          audioDurationSec: audio.duration,
+          item: rawItem,
+          mediaSession: null,
+        }
+      : {
+          source: mediaSession?.title ? 'mediaSession' : 'none',
+          eventName: finalEventName,
+          observedAtMs: now,
+          storefront: readStorefront(null),
+          isPlaying,
+          currentTimeSec,
+          durationSec,
+          audioCurrentTimeSec: audio.currentTime,
+          audioDurationSec: audio.duration,
+          item: null,
+          mediaSession,
+        };
 
     lastEmitAtMs = now;
     lastTrackKey = trackSig;
     lastIsPlaying = isPlaying;
     lastTimeSec = currentTimeSec;
 
-    window.postMessage({ channel: CHANNEL, type: 'PLAYBACK_RAW', payload }, window.location.origin);
+    // Only state transitions and explicit snapshot requests need to wake the MV3 service worker.
+    const forwardToSw = force || trackChanged || playStateChanged;
+    window.postMessage(
+      { channel: CHANNEL, type: 'PLAYBACK_RAW', payload, forwardToSw },
+      window.location.origin
+    );
   }
 
   function attachMusicKit(): boolean {
@@ -212,7 +229,7 @@
 
     if (typeof addListener === 'function') {
       const onItem = () => emitSnapshot('nowPlayingItemDidChange', true);
-      const onItemState = () => emitSnapshot('mediaItemStateDidChange', true);
+      const onItemState = () => emitSnapshot('mediaItemStateDidChange', false);
       const onPlayState = () => emitSnapshot('playbackStateDidChange', true);
       const onTime = (ev?: Record<string, unknown>) => {
         const evTime = typeof ev?.currentPlaybackTime === 'number' ? ev.currentPlaybackTime : undefined;
@@ -234,27 +251,44 @@
       };
     }
 
-    if (pollTimer !== null) {
-      window.clearInterval(pollTimer);
-      pollTimer = null;
-    }
-    if (slowPollTimer !== null) {
-      window.clearInterval(slowPollTimer);
-      slowPollTimer = null;
-    }
-
+    clearBackoffTimer();
     emitSnapshot('musickitAttached', true);
     return true;
+  }
+
+  function scheduleAttachBackoff() {
+    clearBackoffTimer();
+    if (attachedInstance || backoffIndex >= BACKOFF_DELAYS_MS.length) {
+      return;
+    }
+    const delay = BACKOFF_DELAYS_MS[backoffIndex];
+    backoffIndex += 1;
+    backoffTimer = window.setTimeout(() => {
+      backoffTimer = null;
+      if (attachMusicKit()) {
+        return;
+      }
+      emitSnapshot('fallbackPoll', false);
+      scheduleAttachBackoff();
+    }, delay);
   }
 
   function onWindowMessage(event: MessageEvent) {
     if (event.source !== window || event.origin !== window.location.origin) {
       return;
     }
-    const data = event.data as { channel?: string; type?: string } | null;
-    if (data?.channel === CHANNEL && data.type === 'REQUEST_SNAPSHOT') {
+    const data = event.data as { channel?: string; type?: string; open?: boolean } | null;
+    if (data?.channel !== CHANNEL) {
+      return;
+    }
+    if (data.type === 'REQUEST_SNAPSHOT') {
       attachMusicKit();
       emitSnapshot('snapshotRequested', true);
+    } else if (data.type === 'PIP_VISIBILITY') {
+      pipOpen = Boolean(data.open);
+      if (pipOpen && !attachedInstance) {
+        attachMusicKit();
+      }
     }
   }
 
@@ -262,42 +296,35 @@
     attachMusicKit();
   }
 
+  function onDocumentPlay() {
+    if (!attachedInstance) {
+      attachMusicKit();
+    }
+  }
+
+  function onVisibilityChange() {
+    if (!document.hidden && !attachedInstance) {
+      attachMusicKit();
+    }
+  }
+
   window.addEventListener('message', onWindowMessage);
   document.addEventListener('musickitloaded', onMusicKitLoaded);
-
-  // Fast poll for 30s during SPA boot, then downgrade to a light 3s fallback poll until MusicKit attaches.
-  let pollCount = 0;
-  pollTimer = window.setInterval(() => {
-    pollCount += 1;
-    if (attachMusicKit()) {
-      return;
-    }
-    if (pollCount % 4 === 0) {
-      emitSnapshot('fallbackPoll', false);
-    }
-    if (pollCount >= 60) {
-      if (pollTimer !== null) {
-        window.clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      slowPollTimer = window.setInterval(() => {
-        if (!attachMusicKit()) {
-          emitSnapshot('fallbackPoll', false);
-        }
-      }, 3000);
-    }
-  }, 500);
+  document.addEventListener('play', onDocumentPlay, true);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   win.__amLyricsMainTeardown = () => {
     window.removeEventListener('message', onWindowMessage);
     document.removeEventListener('musickitloaded', onMusicKitLoaded);
-    if (pollTimer !== null) window.clearInterval(pollTimer);
-    if (slowPollTimer !== null) window.clearInterval(slowPollTimer);
+    document.removeEventListener('play', onDocumentPlay, true);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    clearBackoffTimer();
     if (detachMusicKitListeners) detachMusicKitListeners();
     attachedInstance = null;
   };
 
   if (!attachMusicKit()) {
     emitSnapshot('initPendingMusicKit', true);
+    scheduleAttachBackoff();
   }
 })();

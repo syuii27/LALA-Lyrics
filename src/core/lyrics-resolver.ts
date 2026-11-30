@@ -509,6 +509,7 @@ export function createTrackResolutionCoordinator(
   function makeCooldownError(
     trackKey: string,
     remainingMs: number,
+    untilMs: number,
     isRateLimit: boolean
   ): ResolvedLyricsResult {
     const waitSec = Math.max(1, Math.ceil(remainingMs / 1000));
@@ -527,6 +528,7 @@ export function createTrackResolutionCoordinator(
       resolvedAtMs: nowMs(),
       fromSessionCache: false,
       rateLimited: isRateLimit,
+      retryAtMs: untilMs,
       error: isRateLimit
         ? `NetEase rate limit cooldown (${waitSec}s remaining)`
         : `NetEase unavailable cooldown (${waitSec}s remaining)`,
@@ -664,7 +666,7 @@ export function createTrackResolutionCoordinator(
         : { untilMs: deps.getRateLimitUntilMs?.() ?? 0, isRateLimit: true };
       const remaining = cooldown.untilMs - nowMs();
       if (remaining > 0) {
-        emit(makeCooldownError(key, remaining, cooldown.isRateLimit));
+        emit(makeCooldownError(key, remaining, cooldown.untilMs, cooldown.isRateLimit));
         return;
       }
 

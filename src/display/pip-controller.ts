@@ -500,9 +500,50 @@ export function mountPipDisplay(runtimeId: string): () => void {
   let renderer: LyricsRenderer | null = null;
   let pipRafId: number | null = null;
   let pipBackupIntervalId: number | null = null;
+  let cooldownRetryTimerId: number | null = null;
   let boundAudio: HTMLAudioElement | null = null;
   let openingPip = false;
   let disposed = false;
+
+  function clearCooldownRetryTimer() {
+    if (cooldownRetryTimerId !== null) {
+      window.clearTimeout(cooldownRetryTimerId);
+      cooldownRetryTimerId = null;
+    }
+  }
+
+  function scheduleCooldownRetry(resolved: ResolvedLyricsResult | null) {
+    clearCooldownRetryTimer();
+    if (
+      !pipWindow ||
+      pipWindow.closed ||
+      !resolved ||
+      resolved.status !== 'error' ||
+      typeof resolved.retryAtMs !== 'number'
+    ) {
+      return;
+    }
+    const delayMs = Math.max(250, resolved.retryAtMs - Date.now() + 80);
+    cooldownRetryTimerId = window.setTimeout(() => {
+      cooldownRetryTimerId = null;
+      if (pipWindow && !pipWindow.closed && isExtensionContextAlive()) {
+        pullStateFromSw();
+      }
+    }, delayMs);
+  }
+
+  function notifyPipVisibility(open: boolean) {
+    window.postMessage({ channel: CHANNEL, type: 'PIP_VISIBILITY', open }, window.location.origin);
+    if (!isExtensionContextAlive()) return;
+    try {
+      const p = chrome.runtime.sendMessage({ type: 'PIP_VISIBILITY', payload: { open } });
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    } catch {
+      // Ignore invalidated runtime during teardown.
+    }
+  }
 
   function isExtensionContextAlive(): boolean {
     try {
@@ -750,6 +791,7 @@ export function mountPipDisplay(runtimeId: string): () => void {
             ? payload.resolvedLyrics
             : null;
         resolving = Boolean(payload.resolving);
+        scheduleCooldownRetry(resolvedLyrics);
         syncAndRender();
       }
       return;
@@ -776,6 +818,7 @@ export function mountPipDisplay(runtimeId: string): () => void {
         ? payload.resolvedLyrics
         : null;
     resolving = Boolean(payload.resolving);
+    scheduleCooldownRetry(resolvedLyrics);
 
     syncAndRender();
   }
@@ -783,7 +826,10 @@ export function mountPipDisplay(runtimeId: string): () => void {
   function pullStateFromSw() {
     if (disposed || !chrome.runtime?.id) return;
     try {
-      const p = chrome.runtime.sendMessage({ type: 'GET_PAGE_LYRICS_STATE' });
+      const p = chrome.runtime.sendMessage({
+        type: 'GET_PAGE_LYRICS_STATE',
+        payload: { pipOpen: Boolean(pipWindow && !pipWindow.closed) },
+      });
       if (p && typeof p.then === 'function') {
         p.then((res: PageLyricsPushPayload | { error?: string } | undefined) => {
           if (disposed || !res || 'error' in res) return;
@@ -927,14 +973,17 @@ export function mountPipDisplay(runtimeId: string): () => void {
         () => {
           if (pipWindow === nextPip) {
             stopPipLoop();
+            clearCooldownRetryTimer();
             pipWindow = null;
             renderer = null;
             updateLauncherUi();
+            notifyPipVisibility(false);
           }
         },
         { once: true }
       );
 
+      notifyPipVisibility(true);
       syncAndRender();
       startPipLoop();
       window.postMessage({ channel: CHANNEL, type: 'REQUEST_SNAPSHOT' }, window.location.origin);
@@ -954,8 +1003,10 @@ export function mountPipDisplay(runtimeId: string): () => void {
 
   function teardown() {
     if (disposed) return;
+    const hadOpenPip = Boolean(pipWindow && !pipWindow.closed);
     disposed = true;
     stopPipLoop();
+    clearCooldownRetryTimer();
     detachAudioListeners();
     window.removeEventListener('message', onWindowMessage);
     window.removeEventListener('pagehide', onHostPageHide);
@@ -970,6 +1021,9 @@ export function mountPipDisplay(runtimeId: string): () => void {
       renderer = null;
     }
     pipWindow = null;
+    if (hadOpenPip) {
+      window.postMessage({ channel: CHANNEL, type: 'PIP_VISIBILITY', open: false }, window.location.origin);
+    }
     host.remove();
     if (win.__amLyricsDisplayRuntimeId === runtimeId) {
       delete win.__amLyricsDisplayRuntimeId;
@@ -981,6 +1035,5 @@ export function mountPipDisplay(runtimeId: string): () => void {
   window.addEventListener('pagehide', onHostPageHide);
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
 
-  pullStateFromSw();
   return teardown;
 }

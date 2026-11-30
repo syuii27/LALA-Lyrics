@@ -268,6 +268,7 @@ export interface ResolvedLyricsResult {
   resolvedAtMs: number;
   fromSessionCache: boolean;
   rateLimited: boolean;
+  retryAtMs?: number | null;
   error: string | null;
 }
 

@@ -34,6 +34,7 @@ interface EventLogEntry {
 }
 
 const STORAGE_KEY_SNAPSHOTS = 'snapshotsByTab';
+const STORAGE_KEY_PIP_TABS = 'pipOpenTabIds';
 const STORAGE_KEY_EVENTS = 'recentEvents';
 const STORAGE_KEY_NEG_CACHE = 'negativeCache';
 const STORAGE_KEY_LYRICS_CACHE = 'lyricsCache';
@@ -52,6 +53,7 @@ const neteaseSearch = createNeteaseSearchClient();
 const neteaseLyric = createNeteaseLyricClient();
 
 let snapshotsByTab: Record<string, PlaybackSnapshot> = {};
+const pipOpenTabIds = new Set<number>();
 let recentEvents: EventLogEntry[] = [];
 const negativeCache = new Map<string, NegativeCacheEntry>();
 let lyricsCache = new Map<string, ResolvedLyricsResult>();
@@ -74,6 +76,7 @@ function enqueuePersist(opts: { playback?: boolean; lyrics?: boolean } = {}): Pr
       if (dirtyPlayback) {
         dirtyPlayback = false;
         payload[STORAGE_KEY_SNAPSHOTS] = snapshotsByTab;
+        payload[STORAGE_KEY_PIP_TABS] = [...pipOpenTabIds];
         payload[STORAGE_KEY_EVENTS] = recentEvents;
       }
       if (dirtyLyrics) {
@@ -161,6 +164,12 @@ function pruneStaleTabSnapshots(liveTabIds: Set<number>): boolean {
       pruned = true;
     }
   }
+  for (const id of [...pipOpenTabIds]) {
+    if (!liveTabIds.has(id)) {
+      pipOpenTabIds.delete(id);
+      pruned = true;
+    }
+  }
   return pruned;
 }
 
@@ -208,6 +217,9 @@ function buildTabLyricsPayload(tabId: number) {
 }
 
 async function broadcastLyricsState(): Promise<void> {
+  if (pipOpenTabIds.size === 0) {
+    return;
+  }
   try {
     const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' });
     const tabIds = tabs
@@ -216,8 +228,9 @@ async function broadcastLyricsState(): Promise<void> {
     if (pruneStaleTabSnapshots(new Set(tabIds))) {
       void enqueuePersist({ playback: true });
     }
+    const targetTabs = tabIds.filter((id) => pipOpenTabIds.has(id));
     await Promise.all(
-      tabIds.map((tabId) =>
+      targetTabs.map((tabId) =>
         chrome.tabs
           .sendMessage(tabId, {
             type: 'LYRICS_STATE_PUSH',
@@ -237,6 +250,7 @@ function ensureHydrated(): Promise<void> {
       try {
         const data = await chrome.storage.session.get([
           STORAGE_KEY_SNAPSHOTS,
+          STORAGE_KEY_PIP_TABS,
           STORAGE_KEY_EVENTS,
           STORAGE_KEY_NEG_CACHE,
           STORAGE_KEY_LYRICS_CACHE,
@@ -246,6 +260,13 @@ function ensureHydrated(): Promise<void> {
         ]);
         if (data[STORAGE_KEY_SNAPSHOTS] && typeof data[STORAGE_KEY_SNAPSHOTS] === 'object') {
           snapshotsByTab = data[STORAGE_KEY_SNAPSHOTS] as Record<string, PlaybackSnapshot>;
+        }
+        if (Array.isArray(data[STORAGE_KEY_PIP_TABS])) {
+          for (const id of data[STORAGE_KEY_PIP_TABS]) {
+            if (typeof id === 'number' && Number.isSafeInteger(id)) {
+              pipOpenTabIds.add(id);
+            }
+          }
         }
         if (Array.isArray(data[STORAGE_KEY_EVENTS])) {
           recentEvents = data[STORAGE_KEY_EVENTS] as EventLogEntry[];
@@ -283,11 +304,15 @@ function ensureHydrated(): Promise<void> {
   return hydrationPromise;
 }
 
-function selectActiveSnapshot(): PlaybackSnapshot | null {
-  const list = Object.values(snapshotsByTab);
-  if (list.length === 0) return null;
+function selectActiveSnapshot(filterTabIds?: Set<number>): PlaybackSnapshot | null {
+  const entries = Object.entries(snapshotsByTab);
+  const filtered =
+    filterTabIds && filterTabIds.size > 0
+      ? entries.filter(([k]) => filterTabIds.has(Number(k))).map(([, v]) => v)
+      : entries.map(([, v]) => v);
+  if (filtered.length === 0) return null;
 
-  const sorted = [...list].sort((a, b) => {
+  const sorted = [...filtered].sort((a, b) => {
     const aPlaying = a.isPlaying && a.track ? 2 : a.track ? 1 : 0;
     const bPlaying = b.isPlaying && b.track ? 2 : b.track ? 1 : 0;
     if (bPlaying !== aPlaying) return bPlaying - aPlaying;
@@ -296,16 +321,37 @@ function selectActiveSnapshot(): PlaybackSnapshot | null {
   return sorted[0] ?? null;
 }
 
+async function dropTabSnapshot(tabId: number): Promise<void> {
+  const key = String(tabId);
+  const hadSnap = key in snapshotsByTab;
+  const hadPip = pipOpenTabIds.delete(tabId);
+  if (!hadSnap && !hadPip) {
+    return;
+  }
+  if (hadSnap) {
+    delete snapshotsByTab[key];
+  }
+  if (pipOpenTabIds.size > 0) {
+    const active = selectActiveSnapshot(pipOpenTabIds) ?? selectActiveSnapshot();
+    coordinator.onActiveTrack(active?.track ?? null);
+    void broadcastLyricsState();
+  } else {
+    coordinator.onActiveTrack(null);
+  }
+  await enqueuePersist({ playback: true });
+}
+
 async function savePlaybackSnapshot(tabId: number, snapshot: PlaybackSnapshot): Promise<void> {
   await ensureHydrated();
   const key = String(tabId);
   const prev = snapshotsByTab[key] ?? null;
   snapshotsByTab[key] = snapshot;
 
+  const trackChanged = snapshot.track?.trackKey !== (prev?.track?.trackKey ?? null);
+  const playStateChanged = snapshot.isPlaying !== (prev?.isPlaying ?? null);
+  const sourceChanged = snapshot.source !== (prev?.source ?? null);
   const isNotableEvent =
-    snapshot.eventName !== 'playbackTimeDidChange' ||
-    snapshot.track?.trackKey !== (prev?.track?.trackKey ?? null) ||
-    snapshot.isPlaying !== (prev?.isPlaying ?? null);
+    snapshot.eventName !== 'playbackTimeDidChange' || trackChanged || playStateChanged;
 
   if (isNotableEvent) {
     recentEvents = [
@@ -323,15 +369,20 @@ async function savePlaybackSnapshot(tabId: number, snapshot: PlaybackSnapshot): 
     ].slice(0, MAX_EVENT_LOG);
   }
 
-  const prevActiveTrackKey = coordinator.getActiveTrackKey();
-  const active = selectActiveSnapshot();
-  broadcastTriggeredInTick = false;
-  coordinator.onActiveTrack(active?.track ?? null);
-  if (!broadcastTriggeredInTick && (active?.track?.trackKey ?? null) !== prevActiveTrackKey) {
-    void broadcastLyricsState();
+  // On-demand matching (1B): only trigger network matching & broadcasts when at least one PiP window is open.
+  if (pipOpenTabIds.size > 0) {
+    const prevActiveTrackKey = coordinator.getActiveTrackKey();
+    const active = selectActiveSnapshot(pipOpenTabIds) ?? selectActiveSnapshot();
+    broadcastTriggeredInTick = false;
+    coordinator.onActiveTrack(active?.track ?? null);
+    if (!broadcastTriggeredInTick && (active?.track?.trackKey ?? null) !== prevActiveTrackKey) {
+      void broadcastLyricsState();
+    }
   }
 
-  await enqueuePersist({ playback: true });
+  if (prev === null || trackChanged || playStateChanged || sourceChanged || snapshot.eventName === 'snapshotRequested') {
+    await enqueuePersist({ playback: true });
+  }
 }
 
 async function ensureTabConnected(tabId: number): Promise<boolean> {
@@ -382,39 +433,25 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  ensureHydrated()
-    .then(() => {
-      const key = String(tabId);
-      if (key in snapshotsByTab) {
-        delete snapshotsByTab[key];
-        const active = selectActiveSnapshot();
-        coordinator.onActiveTrack(active?.track ?? null);
-        void broadcastLyricsState();
-        return enqueuePersist({ playback: true });
+  (async () => {
+    // Fast-path when SW woke cold for an unrelated closed tab: avoid deserializing lyricsCache.
+    if (!hydrationPromise) {
+      const quick = await chrome.storage.session
+        .get([STORAGE_KEY_SNAPSHOTS, STORAGE_KEY_PIP_TABS])
+        .catch(() => null);
+      if (quick) {
+        const snaps = quick[STORAGE_KEY_SNAPSHOTS] as Record<string, unknown> | undefined;
+        const pips = Array.isArray(quick[STORAGE_KEY_PIP_TABS])
+          ? (quick[STORAGE_KEY_PIP_TABS] as number[])
+          : [];
+        if (!(snaps && String(tabId) in snaps) && !pips.includes(tabId)) {
+          return;
+        }
       }
-      return undefined;
-    })
-    .catch(() => {});
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  const nextUrl = changeInfo.url ?? tab.url;
-  if (typeof nextUrl !== 'string' || nextUrl.startsWith('https://music.apple.com/')) {
-    return;
-  }
-  ensureHydrated()
-    .then(() => {
-      const key = String(tabId);
-      if (key in snapshotsByTab) {
-        delete snapshotsByTab[key];
-        const active = selectActiveSnapshot();
-        coordinator.onActiveTrack(active?.track ?? null);
-        void broadcastLyricsState();
-        return enqueuePersist({ playback: true });
-      }
-      return undefined;
-    })
-    .catch(() => {});
+    }
+    await ensureHydrated();
+    await dropTabSnapshot(tabId);
+  })().catch(() => {});
 });
 
 async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbeReport> {
@@ -548,12 +585,51 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
     return true;
   }
 
+  if (message?.type === 'TAB_UNLOADING') {
+    if (!isAppleMusicSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender' });
+      return false;
+    }
+    const senderTabId = sender.tab!.id as number;
+    ensureHydrated()
+      .then(() => dropTabSnapshot(senderTabId))
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message?.type === 'PIP_VISIBILITY') {
+    if (!isAppleMusicSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender' });
+      return false;
+    }
+    const senderTabId = sender.tab!.id as number;
+    const isOpen = Boolean((message.payload as { open?: boolean } | undefined)?.open);
+    (async () => {
+      await ensureHydrated();
+      if (isOpen) {
+        pipOpenTabIds.add(senderTabId);
+        const tabSnap = snapshotsByTab[String(senderTabId)] ?? selectActiveSnapshot();
+        coordinator.onActiveTrack(tabSnap?.track ?? null);
+      } else {
+        pipOpenTabIds.delete(senderTabId);
+        if (pipOpenTabIds.size === 0) {
+          coordinator.onActiveTrack(null);
+        }
+      }
+      await enqueuePersist({ playback: true });
+      sendResponse({ ok: true });
+    })().catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
   if (message?.type === 'GET_PAGE_LYRICS_STATE') {
     if (!isAppleMusicSender(sender)) {
       sendResponse({ error: 'Unauthorized sender' });
       return false;
     }
     const senderTabId = sender.tab!.id as number;
+    const pipIsOpen = Boolean((message.payload as { pipOpen?: boolean } | undefined)?.pipOpen);
     (async () => {
       await ensureHydrated();
       const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' }).catch(() => []);
@@ -561,12 +637,19 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
         tabs.map((tab) => tab.id).filter((id): id is number => typeof id === 'number')
       );
       liveIds.add(senderTabId);
-      if (pruneStaleTabSnapshots(liveIds)) {
+      let playbackDirty = pruneStaleTabSnapshots(liveIds);
+      if (pipIsOpen && !pipOpenTabIds.has(senderTabId)) {
+        pipOpenTabIds.add(senderTabId);
+        playbackDirty = true;
+      }
+      if (playbackDirty) {
         void enqueuePersist({ playback: true });
       }
-      const active = selectActiveSnapshot();
-      if (active?.track) {
-        coordinator.onActiveTrack(active.track);
+      if (pipOpenTabIds.has(senderTabId)) {
+        const tabSnap = snapshotsByTab[String(senderTabId)] ?? selectActiveSnapshot();
+        if (tabSnap?.track) {
+          coordinator.onActiveTrack(tabSnap.track);
+        }
       }
       sendResponse(buildTabLyricsPayload(senderTabId));
     })().catch((err) => {
@@ -593,7 +676,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
       let appleMusicTabs = liveTabs.length;
       if (message.payload === 'refresh' || active === null) {
         appleMusicTabs = await requestFreshSnapshotFromAppleMusicTabs();
-        if (active === null && appleMusicTabs > 0) {
+        if (appleMusicTabs > 0) {
           await new Promise((resolve) => setTimeout(resolve, 120));
           active = selectActiveSnapshot();
         }

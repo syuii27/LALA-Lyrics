@@ -403,6 +403,7 @@ test('createTrackResolutionCoordinator debounces rapid skips, deduplicates in-fl
   assert.deepEqual(startedKeys, ['track:C', 'track:D']);
   assert.equal(coordinator.getCurrentResolved()?.status, 'error');
   assert.equal(coordinator.getCurrentResolved()?.rateLimited, true);
+  assert.equal(coordinator.getCurrentResolved()?.retryAtMs, rateLimitUntil);
 
   // Still inside cooldown -> remains blocked without retrying
   fakeNow += 30_000;
