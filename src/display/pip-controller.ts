@@ -28,7 +28,6 @@ interface PageLyricsPushPayload {
 
 const CHANNEL = 'AM_LYRICS_COLLECTOR_V1';
 const HOST_ELEMENT_ID = 'am-lyrics-pip-launcher-host';
-const TRACK_SWITCH_GUARD_MS = 2500;
 const PIP_WIDTH = 460;
 const PIP_HEIGHT = 196;
 const BACKUP_TICK_MS = 100;
@@ -57,6 +56,8 @@ const PIP_STYLES = `
     padding: 10px 14px 12px 14px;
   }
   .header {
+    position: relative;
+    z-index: 2;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -124,12 +125,13 @@ const PIP_STYLES = `
     flex: 1;
     display: flex;
     flex-direction: column;
-    justify-content: center;
+    justify-content: safe center;
     align-items: center;
     text-align: center;
     gap: 5px;
     padding: 6px 4px 2px 4px;
     min-height: 0;
+    overflow: hidden;
     transition: opacity 0.18s ease;
   }
   .stage.is-paused {
@@ -144,6 +146,7 @@ const PIP_STYLES = `
     overflow: hidden;
     text-overflow: ellipsis;
     min-height: 16px;
+    flex-shrink: 0;
   }
   .line-prev {
     opacity: 0.45;
@@ -157,6 +160,7 @@ const PIP_STYLES = `
     flex-direction: column;
     gap: 3px;
     padding: 2px 0;
+    min-height: 0;
   }
   .curr-orig {
     font-size: 17.5px;
@@ -164,6 +168,10 @@ const PIP_STYLES = `
     font-weight: 600;
     color: #ffffff;
     word-break: break-word;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
   }
   .curr-orig.is-intro {
     font-size: 14px;
@@ -175,6 +183,10 @@ const PIP_STYLES = `
     line-height: 1.35;
     color: #bae6fd;
     word-break: break-word;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
   }
   .status-box {
     font-size: 13.5px;
@@ -184,6 +196,11 @@ const PIP_STYLES = `
   }
   .hidden {
     display: none !important;
+  }
+  @media (max-height: 145px) {
+    .line-adj {
+      display: none !important;
+    }
   }
 `;
 
@@ -447,7 +464,7 @@ export function mountPipDisplay(runtimeId: string): () => void {
   let resolving = false;
   let clockAnchor: PlaybackClockAnchor | null = null;
   let justSwitchedTrack = false;
-  let trackSwitchedAtPerfMs = 0;
+  let outgoingAudioTimeSec: number | null = null;
   let lastLocalObservedAtMs = 0;
   const offsetMs = 0; // Pure sync offset parameter (MVP default 0, never persisted).
 
@@ -474,6 +491,14 @@ export function mountPipDisplay(runtimeId: string): () => void {
     label.textContent = isOpen ? '关闭歌词窗' : '双语歌词';
   }
 
+  function captureOutgoingAudioTime(): number | null {
+    const audio = findPreferredAudioElement();
+    if (audio && audio.readyState > 0 && Number.isFinite(audio.currentTime)) {
+      return audio.currentTime;
+    }
+    return null;
+  }
+
   function detachAudioListeners() {
     if (!boundAudio) return;
     boundAudio.removeEventListener('play', onAudioEvent);
@@ -482,7 +507,9 @@ export function mountPipDisplay(runtimeId: string): () => void {
     boundAudio.removeEventListener('seeked', onAudioSeeked);
     boundAudio.removeEventListener('ratechange', onAudioEvent);
     boundAudio.removeEventListener('ended', onAudioEvent);
-    boundAudio.removeEventListener('loadedmetadata', onAudioEvent);
+    boundAudio.removeEventListener('loadedmetadata', onAudioMediaSwitched);
+    boundAudio.removeEventListener('emptied', onAudioMediaSwitched);
+    boundAudio.removeEventListener('durationchange', onAudioMediaSwitched);
     boundAudio = null;
   }
 
@@ -498,9 +525,22 @@ export function mountPipDisplay(runtimeId: string): () => void {
       audio.addEventListener('seeked', onAudioSeeked);
       audio.addEventListener('ratechange', onAudioEvent);
       audio.addEventListener('ended', onAudioEvent);
-      audio.addEventListener('loadedmetadata', onAudioEvent);
+      audio.addEventListener('loadedmetadata', onAudioMediaSwitched);
+      audio.addEventListener('emptied', onAudioMediaSwitched);
+      audio.addEventListener('durationchange', onAudioMediaSwitched);
     }
     return audio;
+  }
+
+  function onAudioMediaSwitched() {
+    if (!isExtensionContextAlive()) {
+      teardown();
+      return;
+    }
+    justSwitchedTrack = false;
+    outgoingAudioTimeSec = null;
+    clockAnchor = null;
+    syncAndRender();
   }
 
   function onAudioSeeked() {
@@ -509,6 +549,7 @@ export function mountPipDisplay(runtimeId: string): () => void {
       return;
     }
     justSwitchedTrack = false;
+    outgoingAudioTimeSec = null;
     clockAnchor = null;
     syncAndRender();
   }
@@ -537,17 +578,26 @@ export function mountPipDisplay(runtimeId: string): () => void {
     );
     const audioSec = hasLiveAudio ? (audio as HTMLAudioElement).currentTime : null;
 
-    if (justSwitchedTrack) {
-      if (
-        (audioSec !== null && audioSec <= 5) ||
-        nowPerfMs - trackSwitchedAtPerfMs >= TRACK_SWITCH_GUARD_MS
-      ) {
+    if (justSwitchedTrack && audioSec !== null) {
+      const audioResetNearZero =
+        audioSec <= 1.2 &&
+        (outgoingAudioTimeSec === null ||
+          outgoingAudioTimeSec > 1.5 ||
+          audioSec < outgoingAudioTimeSec - 0.5);
+      const audioMatchesMusicKitProgress =
+        musicKitTimeSec !== null &&
+        Math.abs(audioSec - musicKitTimeSec) <= 1.2 &&
+        (outgoingAudioTimeSec === null || Math.abs(audioSec - outgoingAudioTimeSec) > 0.2);
+      const audioMovedIntoNewTrack =
+        musicKitTimeSec !== null &&
+        musicKitTimeSec > 3 &&
+        Math.abs(audioSec - musicKitTimeSec) <= 2.5;
+
+      if (audioResetNearZero || audioMatchesMusicKitProgress || audioMovedIntoNewTrack) {
         justSwitchedTrack = false;
+        outgoingAudioTimeSec = null;
       }
     }
-
-    const effectivePlaying =
-      hasLiveAudio && activeTrack ? !(audio as HTMLAudioElement).paused : isPlaying;
 
     clockAnchor = activeTrack
       ? reconcileClockAnchor(clockAnchor, {
@@ -561,6 +611,10 @@ export function mountPipDisplay(runtimeId: string): () => void {
           justSwitchedTrack,
         })
       : null;
+
+    // Derive displayed playing state from the reconciled clock anchor so an ignored stale paused <audio>
+    // never shows a false "已暂停" badge while the new track is playing via MusicKit anchor.
+    const effectivePlaying = clockAnchor ? clockAnchor.isPlaying : isPlaying;
 
     const view = buildDisplayViewState({
       track: activeTrack,
@@ -678,7 +732,7 @@ export function mountPipDisplay(runtimeId: string): () => void {
 
     if (prevKey !== nextKey) {
       justSwitchedTrack = Boolean(nextKey);
-      trackSwitchedAtPerfMs = performance.now();
+      outgoingAudioTimeSec = nextKey ? captureOutgoingAudioTime() : null;
       clockAnchor = null;
     }
 
@@ -734,30 +788,31 @@ export function mountPipDisplay(runtimeId: string): () => void {
 
     const snap = normalizePlaybackPayload(data.payload);
     lastLocalObservedAtMs = Math.max(lastLocalObservedAtMs, snap.observedAtMs);
-    if (snap.rawCurrentTimeSec !== null) {
-      musicKitTimeSec = snap.rawCurrentTimeSec;
-    }
     isPlaying = snap.isPlaying;
 
     const prevKey = activeTrack?.trackKey ?? null;
     const nextKey = snap.track?.trackKey ?? null;
 
     if (!nextKey) {
+      musicKitTimeSec = null;
       if (activeTrack !== null || resolvedLyrics !== null) {
         activeTrack = null;
         resolvedLyrics = null;
         resolving = false;
         clockAnchor = null;
         justSwitchedTrack = false;
+        outgoingAudioTimeSec = null;
       }
       syncAndRender();
       return;
     }
 
     if (nextKey !== prevKey) {
+      // Reset stale MusicKit time immediately when switching tracks so outgoing track time never leaks.
+      musicKitTimeSec = snap.rawCurrentTimeSec;
       activeTrack = snap.track;
       justSwitchedTrack = true;
-      trackSwitchedAtPerfMs = performance.now();
+      outgoingAudioTimeSec = captureOutgoingAudioTime();
       clockAnchor = null;
       // Clear previous track lyrics immediately so no stale line flickers while SW resolves.
       if (resolvedLyrics && resolvedLyrics.trackKey !== nextKey) {
@@ -768,9 +823,13 @@ export function mountPipDisplay(runtimeId: string): () => void {
       return;
     }
 
+    if (snap.rawCurrentTimeSec !== null) {
+      musicKitTimeSec = snap.rawCurrentTimeSec;
+    }
     activeTrack = snap.track;
     if (snap.eventName === 'seekDetected') {
       justSwitchedTrack = false;
+      outgoingAudioTimeSec = null;
       clockAnchor = null;
     }
 

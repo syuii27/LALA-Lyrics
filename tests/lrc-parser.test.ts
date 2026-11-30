@@ -199,4 +199,37 @@ test('parseLrcTrack and evaluateLyricQuality classify instrumental, empty stubs,
   // 4-minute song with only 2 early lines at 5s is treated as an incoherent stub
   const earlyStub = parseLrcTrack('[00:02.00]Line 1\n[00:05.00]Line 2');
   assert.equal(evaluateLyricQuality(earlyStub, 240_000).tier, 'original_incoherent');
+
+  // All-[00:00.00] pseudo-synced LRC and extreme-offset all-zero LRC are rejected as empty shells
+  const allZeroPseudo = parseLrcTrack('[00:00.00]Line A\n[00:00.00]Line B\n[00:00.00]Line C');
+  assert.equal(evaluateLyricQuality(allZeroPseudo, 200_000).tier, 'empty');
+  const clampedOffset = parseLrcTrack(
+    '[offset:+300000]\n[00:10.00]Line A\n[01:00.00]Line B\n[02:00.00]Line C'
+  );
+  assert.equal(evaluateLyricQuality(clampedOffset, 200_000).tier, 'empty');
+
+  // Credit-only translation does not flip hasTranslation to true; vocal line beats credit line at [00:00.00]
+  const creditTransOnly = parseLrcTrack(
+    '[00:00.00]作词 : Author\n[00:10.00]Vocal 1\n[01:00.00]Vocal 2\n[02:00.00]Vocal 3',
+    '[00:00.00]翻译 : Trans'
+  );
+  assert.equal(creditTransOnly.hasTranslation, false);
+  assert.equal(evaluateLyricQuality(creditTransOnly, 200_000).tier, 'original_coherent');
+
+  const sameZeroCreditAndVocal = parseLrcTrack(
+    '[00:00.00]作词 : Author\n[00:00.00]Opening vocal\n[01:00.00]Second line\n[02:00.00]Third line',
+    '[00:00.00]开场首句译文'
+  );
+  assert.equal(sameZeroCreditAndVocal.lines[0].translation, null);
+  assert.equal(sameZeroCreditAndVocal.lines[1].translation, '开场首句译文');
+  assert.equal(sameZeroCreditAndVocal.hasTranslation, true);
+
+  // Extended NetEase credit prefixes (词曲/演唱/原唱/钢琴/演奏) preserve instrumental classification
+  const extCreditInst = parseLrcTrack(
+    '[00:00.00]词曲 : Foo\n[00:01.00]钢琴 : Bar\n[00:02.00]演奏 : Baz',
+    '',
+    { apiIsInstrumental: true }
+  );
+  assert.equal(extCreditInst.isInstrumental, true);
+  assert.deepEqual(extCreditInst.lines, []);
 });

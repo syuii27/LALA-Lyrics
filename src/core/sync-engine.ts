@@ -13,6 +13,7 @@ export interface PlaybackClockAnchor {
   isPlaying: boolean;
   playbackRate: number;
   durationMs: number;
+  maxTimeMs?: number;
   source: ClockAnchorSource;
 }
 
@@ -67,7 +68,9 @@ export interface LyricsRenderer {
 
 const DRIFT_REANCHOR_MS = 120;
 const TRACK_SWITCH_MK_START_SEC = 2.0;
-const TRACK_SWITCH_STALE_AUDIO_SEC = 5.0;
+const TRACK_SWITCH_STALE_AUDIO_SEC = 1.5;
+const TRACK_SWITCH_STALE_AUDIO_NO_MK_SEC = 5.0;
+const MUSICKIT_MAX_INTERPOLATION_LEAD_MS = 1500;
 
 /**
  * Estimate current playback position in milliseconds from a monotonic clock anchor.
@@ -86,6 +89,9 @@ export function estimatePlaybackTimeMs(
       Number.isFinite(anchor.playbackRate) && anchor.playbackRate > 0 ? anchor.playbackRate : 1;
     const elapsedMs = Math.max(0, nowPerfMs - anchor.anchorPerfMs);
     rawMs = anchor.baseTimeMs + elapsedMs * rate;
+    if (typeof anchor.maxTimeMs === 'number' && Number.isFinite(anchor.maxTimeMs) && rawMs > anchor.maxTimeMs) {
+      rawMs = anchor.maxTimeMs;
+    }
     if (anchor.durationMs > 0 && rawMs > anchor.durationMs) {
       rawMs = anchor.durationMs;
     }
@@ -113,14 +119,15 @@ export function reconcileClockAnchor(
     Number.isFinite(sample.musicKitCurrentTimeSec) &&
     sample.musicKitCurrentTimeSec >= 0;
 
-  // Immediately after a track switch, ignore stale high <audio>.currentTime from the outgoing track
-  // while MusicKit already reports the new track starting near 0s.
+  // Immediately after a track switch, ignore stale <audio>.currentTime from the outgoing track
+  // while MusicKit already reports the new track near 0s (or before MusicKit time arrives).
   const audioLooksStaleAfterSwitch =
     sample.justSwitchedTrack &&
     hasAudio &&
-    hasMk &&
-    (sample.musicKitCurrentTimeSec as number) <= TRACK_SWITCH_MK_START_SEC &&
-    (sample.audioCurrentTimeSec as number) > TRACK_SWITCH_STALE_AUDIO_SEC;
+    (hasMk
+      ? (sample.musicKitCurrentTimeSec as number) <= TRACK_SWITCH_MK_START_SEC &&
+        (sample.audioCurrentTimeSec as number) > TRACK_SWITCH_STALE_AUDIO_SEC
+      : (sample.audioCurrentTimeSec as number) > TRACK_SWITCH_STALE_AUDIO_NO_MK_SEC);
 
   if (hasAudio && !audioLooksStaleAfterSwitch) {
     const audioMs = (sample.audioCurrentTimeSec as number) * 1000;
@@ -160,8 +167,9 @@ export function reconcileClockAnchor(
     const mkMs = (sample.musicKitCurrentTimeSec as number) * 1000;
     if (prev && prev.source === 'musickit' && !sample.justSwitchedTrack) {
       const samePlayState = prev.isPlaying === sample.musicKitIsPlaying;
-      const estimatedMs = estimatePlaybackTimeMs(prev, sample.nowPerfMs, 0);
-      if (samePlayState && sample.musicKitIsPlaying && mkMs === prev.baseTimeMs && Math.abs(mkMs - estimatedMs) <= 1100) {
+      // Keep the current anchor while waiting for the next integer-second tick; maxTimeMs caps runaway drift
+      // without ever jumping backwards when a throttled tick arrives slightly after 1s.
+      if (samePlayState && mkMs === prev.baseTimeMs) {
         return prev;
       }
     }
@@ -171,6 +179,7 @@ export function reconcileClockAnchor(
       isPlaying: sample.musicKitIsPlaying,
       playbackRate: 1,
       durationMs: safeDurationMs,
+      maxTimeMs: sample.musicKitIsPlaying ? mkMs + MUSICKIT_MAX_INTERPOLATION_LEAD_MS : mkMs,
       source: 'musickit',
     };
   }

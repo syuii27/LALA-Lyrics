@@ -13,7 +13,7 @@ const SIGNED_INT_RE = /^[+-]?\d+$/;
 const INSTRUMENTAL_TEXT_RE = /纯音乐，请欣赏|没有填词的纯音乐/;
 const TRANSLATION_PLACEHOLDER_RE = /^\/+$/;
 const CREDIT_LINE_RE =
-  /^(?:作词|作曲|编曲|制作人|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|监制|出品|词|曲|翻译|译词|lyricist|lyrics|composer|arranger|producer)\s*[:：]/i;
+  /^(?:作词|作曲|词曲|编曲|演唱|歌手|原唱|制作人|混音师?|母带(?:处理)?|录音师?|和声|和音|人声|钢琴|演奏|吉他|贝斯|鼓|弦乐|监制|出品|统筹|发行|企划|词|曲|翻译|译词|lyricist|lyrics|composer|arranger|producer|vocal|piano)\s*[:：]/i;
 
 const DURATION_OVERFLOW_GRACE_MS = 15_000;
 const LONG_TRACK_STUB_THRESHOLD_MS = 60_000;
@@ -181,11 +181,17 @@ function mergeTranslationsByTimestamp(
     return result;
   }
 
-  const candidatePairs: Array<{ origIdx: number; transIdx: number; diffMs: number }> = [];
+  const candidatePairs: Array<{
+    origIdx: number;
+    transIdx: number;
+    diffMs: number;
+    origIsCredit: boolean;
+  }> = [];
   let windowStart = 0;
 
   for (let i = 0; i < origEntries.length; i++) {
     const origTime = origEntries[i].signedShiftedMs;
+    const origIsCredit = isCreditOnlyLine(origEntries[i].text);
     while (
       windowStart < transEntries.length &&
       transEntries[windowStart].signedShiftedMs < origTime - toleranceMs
@@ -200,13 +206,15 @@ function mergeTranslationsByTimestamp(
         origIdx: i,
         transIdx: j,
         diffMs: Math.abs(diff),
+        origIsCredit,
       });
     }
   }
 
-  // Assign closest timestamp matches first so adjacent lines within tolerance do not steal exact matches.
+  // Assign closest timestamp matches first, preferring vocal lines over credit lines on ties.
   candidatePairs.sort((a, b) => {
     if (a.diffMs !== b.diffMs) return a.diffMs - b.diffMs;
+    if (a.origIsCredit !== b.origIsCredit) return a.origIsCredit ? 1 : -1;
     if (a.origIdx !== b.origIdx) return a.origIdx - b.origIdx;
     return a.transIdx - b.transIdx;
   });
@@ -273,7 +281,8 @@ export function parseLrcTrack(
   }
 
   const hasSyncedLines = mergedLines.length > 0;
-  const hasTranslation = mergedLines.some((line) => line.translation !== null);
+  // Report translation availability strictly from non-credit vocal lines so it stays consistent with qualityTier.
+  const hasTranslation = nonCreditLines.some((line) => line.translation !== null);
   const lastTimestampMs = hasSyncedLines ? mergedLines[mergedLines.length - 1].timeMs : null;
 
   return {
@@ -313,6 +322,17 @@ export function evaluateLyricQuality(
     };
   }
 
+  // Reject pseudo-synced lyrics where all timestamps collapse to one value (e.g. all [00:00.00] or clamped offset).
+  const distinctTimestamps = new Set(usableLines.map((line) => line.timeMs)).size;
+  if (usableLines.length >= 3 && distinctTimestamps <= 1) {
+    return {
+      tier: 'empty',
+      score: 0,
+      isDurationCoherent: false,
+      usableLineCount: 0,
+    };
+  }
+
   const lastMs = usableLines[usableLines.length - 1].timeMs;
   let isDurationCoherent = true;
   if (trackDurationMs > 0) {
@@ -320,7 +340,6 @@ export function evaluateLyricQuality(
       isDurationCoherent = false;
     } else if (
       trackDurationMs >= LONG_TRACK_STUB_THRESHOLD_MS &&
-      usableLines.length < 3 &&
       lastMs < STUB_MAX_TIMESTAMP_MS
     ) {
       isDurationCoherent = false;

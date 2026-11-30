@@ -589,9 +589,19 @@ export function createTrackResolutionCoordinator(
 
     if (isSameTrack) {
       if (currentResolved && currentResolved.trackKey === key) {
-        return;
-      }
-      if (pendingTrackKey === key || inFlight.has(key)) {
+        const isCooldownDeferredError =
+          currentResolved.status === 'error' &&
+          currentResolved.queriesRunCount === 0 &&
+          currentResolved.alternatesTried.length === 0;
+        const cooldown = deps.getCooldownState
+          ? deps.getCooldownState()
+          : { untilMs: deps.getRateLimitUntilMs?.() ?? 0, isRateLimit: true };
+        if (isCooldownDeferredError && cooldown.untilMs - nowMs() <= 0) {
+          emit(null);
+        } else {
+          return;
+        }
+      } else if (pendingTrackKey === key || inFlight.has(key)) {
         return;
       }
     } else {

@@ -77,9 +77,12 @@ function enqueuePersist(opts: { playback?: boolean; lyrics?: boolean } = {}): Pr
       }
       if (dirtyLyrics) {
         dirtyLyrics = false;
+        const activeResolved = coordinator.getCurrentResolved();
         payload[STORAGE_KEY_NEG_CACHE] = Object.fromEntries(negativeCache.entries());
         payload[STORAGE_KEY_LYRICS_CACHE] = serializeLyricsCache(lyricsCache);
-        payload[STORAGE_KEY_ACTIVE_RESOLVED] = coordinator.getCurrentResolved();
+        // Never persist transient/cooldown error states across SW restarts.
+        payload[STORAGE_KEY_ACTIVE_RESOLVED] =
+          activeResolved && activeResolved.status !== 'error' ? activeResolved : null;
         payload[STORAGE_KEY_COOLDOWN] = rateLimitUntilMs;
         payload[STORAGE_KEY_COOLDOWN_KIND] = cooldownIsRateLimit;
       }

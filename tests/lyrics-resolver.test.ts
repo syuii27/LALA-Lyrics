@@ -392,12 +392,30 @@ test('createTrackResolutionCoordinator debounces rapid skips, deduplicates in-fl
   assert.equal(coordinator.getCurrentResolved()?.status, 'unmatched');
   assert.equal(coordinator.getCurrentResolved()?.fromSessionCache, true);
 
-  // 7. Uncached track during cooldown emits rate-limit error without calling resolveTrack
+  // 7. Uncached track during cooldown emits rate-limit error without calling resolveTrack;
+  // once cooldown expires, a subsequent heartbeat for the SAME track recovers automatically.
   coordinator.onActiveTrack(makeTrack({ trackKey: 'track:E' }));
   runAllTimers();
   assert.deepEqual(startedKeys, ['track:C', 'track:D']);
   assert.equal(coordinator.getCurrentResolved()?.status, 'error');
   assert.equal(coordinator.getCurrentResolved()?.rateLimited, true);
+
+  // Still inside cooldown -> remains blocked without retrying
+  fakeNow += 30_000;
+  coordinator.onActiveTrack(makeTrack({ trackKey: 'track:E' }));
+  runAllTimers();
+  assert.deepEqual(startedKeys, ['track:C', 'track:D']);
+
+  // Past cooldown -> same track recovers and starts resolution
+  fakeNow += 35_000;
+  coordinator.onActiveTrack(makeTrack({ trackKey: 'track:E' }));
+  runAllTimers();
+  assert.deepEqual(startedKeys, ['track:C', 'track:D', 'track:E']);
+  resolvers.get('track:E')!(makeReady('track:E'));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(coordinator.getCurrentResolved()?.trackKey, 'track:E');
+  assert.equal(coordinator.getCurrentResolved()?.status, 'ready');
 
   // Playback cleared (null) immediately clears state and cancels any pending timer
   coordinator.onActiveTrack(null);

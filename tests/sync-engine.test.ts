@@ -169,10 +169,10 @@ test('reconcileClockAnchor prefers sub-second <audio>, interpolates between hard
   assert.equal(a3.baseTimeMs, 1500);
   assert.equal(a3.anchorPerfMs, 1060);
 
-  // Immediately after track switch: outgoing <audio> still reads 210s while MusicKit says 0s -> ignore stale audio
+  // Immediately after track switch: outgoing <audio> still reads 210s or 3.5s while MusicKit says 0s -> ignore stale audio
   const switched = reconcileClockAnchor(null, {
     audioCurrentTimeSec: 210.4,
-    audioPaused: false,
+    audioPaused: true,
     audioPlaybackRate: 1,
     musicKitCurrentTimeSec: 0,
     musicKitIsPlaying: true,
@@ -182,6 +182,71 @@ test('reconcileClockAnchor prefers sub-second <audio>, interpolates between hard
   });
   assert.equal(switched.source, 'musickit');
   assert.equal(switched.baseTimeMs, 0);
+  assert.equal(switched.isPlaying, true);
+
+  const switchedEarly = reconcileClockAnchor(null, {
+    audioCurrentTimeSec: 3.5,
+    audioPaused: false,
+    audioPlaybackRate: 1,
+    musicKitCurrentTimeSec: 0,
+    musicKitIsPlaying: true,
+    durationMs: 217_280,
+    nowPerfMs: 2000,
+    justSwitchedTrack: true,
+  });
+  assert.equal(switchedEarly.source, 'musickit');
+  assert.equal(switchedEarly.baseTimeMs, 0);
+
+  // MusicKit integer-second fallback does not jump backwards when throttled tick arrives >1100ms late,
+  // and caps runaway drift smoothly at +1500ms if stalled.
+  const mk1 = reconcileClockAnchor(null, {
+    audioCurrentTimeSec: null,
+    audioPaused: null,
+    audioPlaybackRate: null,
+    musicKitCurrentTimeSec: 8,
+    musicKitIsPlaying: true,
+    durationMs: 217_280,
+    nowPerfMs: 1000,
+    justSwitchedTrack: false,
+  });
+  const mkLate = reconcileClockAnchor(mk1, {
+    audioCurrentTimeSec: null,
+    audioPaused: null,
+    audioPlaybackRate: null,
+    musicKitCurrentTimeSec: 8,
+    musicKitIsPlaying: true,
+    durationMs: 217_280,
+    nowPerfMs: 2250,
+    justSwitchedTrack: false,
+  });
+  assert.equal(mkLate, mk1);
+  assert.equal(estimatePlaybackTimeMs(mkLate, 2250), 9250);
+  assert.equal(estimatePlaybackTimeMs(mkLate, 5000), 9500);
+
+  // Playback rate 1.5x and audio stall drift (>120ms) re-anchoring
+  const fastAnchor = reconcileClockAnchor(null, {
+    audioCurrentTimeSec: 10,
+    audioPaused: false,
+    audioPlaybackRate: 1.5,
+    musicKitCurrentTimeSec: 10,
+    musicKitIsPlaying: true,
+    durationMs: 200_000,
+    nowPerfMs: 1000,
+    justSwitchedTrack: false,
+  });
+  assert.equal(estimatePlaybackTimeMs(fastAnchor, 1200), 10_300);
+  const stalledAnchor = reconcileClockAnchor(fastAnchor, {
+    audioCurrentTimeSec: 10,
+    audioPaused: false,
+    audioPlaybackRate: 1.5,
+    musicKitCurrentTimeSec: 10,
+    musicKitIsPlaying: true,
+    durationMs: 200_000,
+    nowPerfMs: 1200,
+    justSwitchedTrack: false,
+  });
+  assert.equal(stalledAnchor.baseTimeMs, 10_000);
+  assert.equal(stalledAnchor.anchorPerfMs, 1200);
 });
 
 test('buildDisplayViewState covers all boundary states and blocks stale cross-track lyrics', () => {
