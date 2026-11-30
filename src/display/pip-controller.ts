@@ -209,6 +209,31 @@ function formatDiffSec(diffMs: number | null): string {
   return `版本差 Δ${(diffMs / 1000).toFixed(1)}s`;
 }
 
+function formatStatusMessage(view: DisplayViewState): string {
+  if (view.mode === 'idle') {
+    return '当前无播放曲目，请在 Apple Music 网页版播放歌曲';
+  }
+  if (view.mode === 'loading') {
+    return view.resolving ? '正在自动匹配双语歌词...' : '等待歌词解析...';
+  }
+  if (view.mode === 'instrumental') {
+    return '纯音乐，请欣赏';
+  }
+  if (view.mode === 'no_lyrics') {
+    return '已匹配曲目，但网易云暂无同步歌词';
+  }
+  if (view.mode === 'unmatched') {
+    return '未找到高置信度匹配歌词';
+  }
+  if (view.mode === 'error') {
+    if (view.isRateLimited) {
+      return '网易云触发风控冷却，请稍后重试';
+    }
+    return view.errorReason ? `歌词获取失败：${view.errorReason}` : '歌词获取失败，请稍后重试';
+  }
+  return '';
+}
+
 function getDocumentPiP(): DocumentPictureInPictureApi | null {
   const api = (window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi })
     .documentPictureInPicture;
@@ -292,6 +317,7 @@ function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
     render(view: DisplayViewState) {
       if (pipWindow.closed) return;
 
+      const statusText = formatStatusMessage(view);
       const sig = [
         view.mode,
         view.trackKey ?? '',
@@ -300,8 +326,9 @@ function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
         view.isPlaying ? '1' : '0',
         view.versionWarning ?? '',
         view.versionDiffMs ?? '',
-        view.statusMessage,
+        statusText,
         view.frame ? String(view.frame.activeIndex) : '',
+        view.frame?.prevLine?.text ?? '',
         view.frame?.currentLine?.text ?? '',
         view.frame?.currentLine?.translation ?? '',
         view.frame?.nextLine?.text ?? '',
@@ -345,7 +372,7 @@ function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
         prevEl.classList.add('hidden');
         currentWrap.classList.add('hidden');
         nextEl.classList.add('hidden');
-        statusEl.textContent = view.statusMessage;
+        statusEl.textContent = statusText;
         statusEl.classList.remove('hidden');
         return;
       }

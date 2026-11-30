@@ -200,6 +200,10 @@ export async function resolveTrackLyricsDetailed(
   }
 
   if (matchResult.status === 'unmatched' || !matchResult.selected) {
+    // When bypassing cache and confirming an unmatched track, clear any stale positive cache entry.
+    if (deps.bypassCache && deps.lyricsCache) {
+      deps.lyricsCache.delete(track.trackKey);
+    }
     return {
       resolved: {
         trackKey: track.trackKey,
@@ -465,6 +469,8 @@ export function createTrackResolutionCoordinator(
   let currentResolved: ResolvedLyricsResult | null = null;
   let pendingTimer: unknown = null;
   let pendingTrackKey: string | null = null;
+  let generation = 0;
+  let disposed = false;
   const inFlight = new Map<string, Promise<ResolvedLyricsResult>>();
 
   function clearPending() {
@@ -533,6 +539,7 @@ export function createTrackResolutionCoordinator(
       return existing;
     }
 
+    const startGeneration = generation;
     let rawPromise: Promise<ResolvedLyricsResult>;
     try {
       rawPromise = Promise.resolve(deps.resolveTrack(track));
@@ -561,7 +568,7 @@ export function createTrackResolutionCoordinator(
         })
       )
       .then((result) => {
-        if (activeTrackKey === track.trackKey) {
+        if (!disposed && startGeneration === generation && activeTrackKey === track.trackKey) {
           emit(result);
         }
         return result;
@@ -575,6 +582,8 @@ export function createTrackResolutionCoordinator(
   }
 
   function onActiveTrack(track: NormalizedTrack | null): void {
+    if (disposed) return;
+
     if (!track) {
       clearPending();
       activeTrackKey = null;
@@ -596,9 +605,7 @@ export function createTrackResolutionCoordinator(
         const cooldown = deps.getCooldownState
           ? deps.getCooldownState()
           : { untilMs: deps.getRateLimitUntilMs?.() ?? 0, isRateLimit: true };
-        if (isCooldownDeferredError && cooldown.untilMs - nowMs() <= 0) {
-          emit(null);
-        } else {
+        if (!isCooldownDeferredError || cooldown.untilMs - nowMs() > 0) {
           return;
         }
       } else if (pendingTrackKey === key || inFlight.has(key)) {
@@ -607,26 +614,27 @@ export function createTrackResolutionCoordinator(
     } else {
       activeTrackKey = key;
       clearPending();
-      if (currentResolved !== null) {
-        emit(null);
-      }
     }
 
-    // Immediate session cache hit (bypasses debounce and cooldown).
+    // Check fast-path caches before emitting null so cached track switches emit only once.
     const cached = deps.getCachedResult?.(key) ?? null;
     if (cached) {
       emit(cached);
       return;
     }
 
-    // Reuse an already in-flight request for this trackKey without extra debounce.
-    if (inFlight.has(key)) {
+    if (deps.isInNegativeCache?.(key)) {
+      emit(makeCachedUnmatched(key));
       return;
     }
 
-    // Immediate negative cache hit (bypasses debounce and cooldown).
-    if (deps.isInNegativeCache?.(key)) {
-      emit(makeCachedUnmatched(key));
+    // Clear stale previous track (or expired cooldown error) before waiting on network/in-flight.
+    if (currentResolved !== null) {
+      emit(null);
+    }
+
+    // Reuse an already in-flight request for this trackKey without extra debounce.
+    if (inFlight.has(key)) {
       return;
     }
 
@@ -636,7 +644,7 @@ export function createTrackResolutionCoordinator(
       pendingTimer = null;
       pendingTrackKey = null;
 
-      if (activeTrackKey !== key) {
+      if (disposed || activeTrackKey !== key) {
         return;
       }
 
@@ -676,7 +684,9 @@ export function createTrackResolutionCoordinator(
       }
     },
     setExternalResolved(resolved: ResolvedLyricsResult) {
+      if (disposed) return;
       if (activeTrackKey === null || activeTrackKey === resolved.trackKey) {
+        generation += 1;
         activeTrackKey = resolved.trackKey;
         clearPending();
         emit(resolved);
@@ -686,6 +696,8 @@ export function createTrackResolutionCoordinator(
       return pendingTrackKey === trackKey || inFlight.has(trackKey);
     },
     dispose() {
+      disposed = true;
+      generation += 1;
       clearPending();
     },
   };

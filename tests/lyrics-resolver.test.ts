@@ -379,9 +379,13 @@ test('createTrackResolutionCoordinator debounces rapid skips, deduplicates in-fl
   assert.equal(coordinator.getCurrentResolved()?.trackKey, 'track:D');
 
   // 5. Cache hit bypasses debounce immediately (even during active rate-limit cooldown!)
+  // and emits ONLY the cached result without a spurious intermediate emit(null).
   rateLimitUntil = fakeNow + 60_000;
+  const emitLenBeforeCacheSwitch = emitted.length;
   coordinator.onActiveTrack(makeTrack({ trackKey: 'track:C' }));
   assert.equal(timers.size, 0);
+  assert.equal(emitted.length, emitLenBeforeCacheSwitch + 1);
+  assert.equal(emitted[emitted.length - 1]?.trackKey, 'track:C');
   assert.equal(coordinator.getCurrentResolved()?.trackKey, 'track:C');
   assert.equal(coordinator.getCurrentResolved()?.fromSessionCache, true);
 
@@ -487,4 +491,99 @@ test('resolveTrackLyrics aborts lyric requests when search hit rate-limit or lyr
   assert.equal(resLyricTimeout.status, 'error');
   assert.equal(resLyricTimeout.rateLimited, false);
   assert.deepEqual(probedIds, [801]);
+});
+
+test('bypassCache clears stale positive cache on unmatched, and setExternalResolved/dispose invalidate late in-flight results', async () => {
+  const lyricsCache = new Map<string, ResolvedLyricsResult>();
+  const negativeCache = new Map<string, NegativeCacheEntry>();
+  const track = makeTrack({ trackKey: 'catalog:flip' });
+
+  // Populate positive cache first
+  const first = await resolveTrackLyrics(track, {
+    neteaseSearch: async () => ({
+      ok: true,
+      httpStatus: 200,
+      code: 200,
+      message: null,
+      isRateLimited: false,
+      songs: [makeCandidate({ id: 901 })],
+      error: null,
+    }),
+    neteaseLyric: async () => makeLyricRes({ lrc: BILINGUAL_LRC, tlyric: BILINGUAL_TLYRIC }),
+    lyricsCache,
+    negativeCache,
+  });
+  assert.equal(first.status, 'ready');
+  assert.equal(lyricsCache.has('catalog:flip'), true);
+
+  // bypassCache returns unmatched -> must remove stale positive cache entry to prevent conflict
+  const second = await resolveTrackLyrics(track, {
+    neteaseSearch: async () => ({
+      ok: true,
+      httpStatus: 200,
+      code: 200,
+      message: null,
+      isRateLimited: false,
+      songs: [],
+      error: null,
+    }),
+    neteaseLyric: async () => makeLyricRes(),
+    lyricsCache,
+    negativeCache,
+    bypassCache: true,
+  });
+  assert.equal(second.status, 'unmatched');
+  assert.equal(lyricsCache.has('catalog:flip'), false);
+  assert.equal(negativeCache.has('catalog:flip'), true);
+
+  // Coordinator: setExternalResolved and dispose() prevent stale in-flight promises from overwriting state
+  let resolveInFlight: ((r: ResolvedLyricsResult) => void) | null = null;
+  const emitted: Array<ResolvedLyricsResult | null> = [];
+  const coord = createTrackResolutionCoordinator({
+    debounceMs: 0,
+    setTimer: (fn) => {
+      fn();
+      return 1;
+    },
+    clearTimer: () => {},
+    resolveTrack: () =>
+      new Promise<ResolvedLyricsResult>((resolve) => {
+        resolveInFlight = resolve;
+      }),
+    onStateChange: (s) => emitted.push(s),
+  });
+
+  // setHydratedResolved applies on cold start only
+  coord.setHydratedResolved({ ...first, trackKey: 'catalog:cold' });
+  assert.equal(coord.getCurrentResolved()?.trackKey, 'catalog:cold');
+  coord.setHydratedResolved({ ...first, trackKey: 'catalog:ignored' });
+  assert.equal(coord.getCurrentResolved()?.trackKey, 'catalog:cold');
+
+  // Launch in-flight request for track X, then override via setExternalResolved
+  coord.onActiveTrack(makeTrack({ trackKey: 'track:X' }));
+  assert.ok(resolveInFlight);
+  const externalResult: ResolvedLyricsResult = {
+    ...first,
+    trackKey: 'track:X',
+    matchedSong: { ...first.matchedSong!, id: 9999 },
+  };
+  coord.setExternalResolved(externalResult);
+  assert.equal(coord.getCurrentResolved()?.matchedSong?.id, 9999);
+
+  // Late in-flight promise resolves with older song id 901 -> must NOT overwrite externalResult
+  resolveInFlight!({ ...first, trackKey: 'track:X' });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(coord.getCurrentResolved()?.matchedSong?.id, 9999);
+
+  // Launch another in-flight request, dispose(), then resolve -> must NOT emit after dispose
+  resolveInFlight = null;
+  coord.onActiveTrack(makeTrack({ trackKey: 'track:Y' }));
+  assert.ok(resolveInFlight);
+  const emitCountBeforeDispose = emitted.length;
+  coord.dispose();
+  resolveInFlight!({ ...first, trackKey: 'track:Y' });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(emitted.length, emitCountBeforeDispose);
 });

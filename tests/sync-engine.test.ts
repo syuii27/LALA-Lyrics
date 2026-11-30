@@ -303,7 +303,7 @@ test('buildDisplayViewState covers all boundary states and blocks stale cross-tr
   assert.equal(readyWarn.frame?.currentLine?.text, '朝日に照らされて');
   assert.equal(readyWarn.frame?.currentLine?.translation, '被朝阳照耀着');
 
-  // Instrumental, no_lyrics, unmatched, and rate-limited error all clear frame
+  // Instrumental, no_lyrics, unmatched, and error (both rate-limited and network error) all clear frame
   for (const [status, expectedMode] of [
     ['instrumental', 'instrumental'],
     ['no_lyrics', 'no_lyrics'],
@@ -313,13 +313,39 @@ test('buildDisplayViewState covers all boundary states and blocks stale cross-tr
     const view = buildDisplayViewState({
       track,
       isPlaying: true,
-      resolved: makeResolved({ status, lines: [], rateLimited: status === 'error' }),
+      resolved: makeResolved({
+        status,
+        lines: [],
+        rateLimited: status === 'error',
+        error: status === 'error' ? 'HTTP 429' : null,
+      }),
       resolving: false,
       anchor,
       nowPerfMs: 1000,
     });
     assert.equal(view.mode, expectedMode);
     assert.equal(view.frame, null);
-    assert.ok(view.statusMessage.length > 0);
+    assert.equal(view.isRateLimited, status === 'error');
+    if (status === 'error') {
+      assert.equal(view.errorReason, 'HTTP 429');
+    }
   }
+
+  // Non-rate-limited network error preserves errorReason with isRateLimited=false
+  const netErrView = buildDisplayViewState({
+    track,
+    isPlaying: true,
+    resolved: makeResolved({
+      status: 'error',
+      lines: [],
+      rateLimited: false,
+      error: 'timeout',
+    }),
+    resolving: false,
+    anchor,
+    nowPerfMs: 1000,
+  });
+  assert.equal(netErrView.mode, 'error');
+  assert.equal(netErrView.isRateLimited, false);
+  assert.equal(netErrView.errorReason, 'timeout');
 });

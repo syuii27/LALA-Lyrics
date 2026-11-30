@@ -51,9 +51,11 @@ export interface DisplayViewState {
   trackTitle: string;
   trackArtist: string;
   isPlaying: boolean;
+  resolving: boolean;
   versionWarning: VersionWarning;
   versionDiffMs: number | null;
-  statusMessage: string;
+  isRateLimited: boolean;
+  errorReason: string | null;
   frame: SyncFrame | null;
 }
 
@@ -264,9 +266,11 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
       trackTitle: '',
       trackArtist: '',
       isPlaying: false,
+      resolving: false,
       versionWarning: null,
       versionDiffMs: null,
-      statusMessage: '当前无播放曲目，请在 Apple Music 网页版播放歌曲',
+      isRateLimited: false,
+      errorReason: null,
       frame: null,
     };
   }
@@ -282,9 +286,11 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
       trackTitle: track.title,
       trackArtist: track.artist,
       isPlaying,
+      resolving,
       versionWarning: null,
       versionDiffMs: null,
-      statusMessage: resolving ? '正在自动匹配双语歌词...' : '等待歌词解析...',
+      isRateLimited: false,
+      errorReason: null,
       frame: null,
     };
   }
@@ -296,9 +302,11 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
       trackTitle: track.title,
       trackArtist: track.artist,
       isPlaying,
+      resolving: false,
       versionWarning: null,
       versionDiffMs: null,
-      statusMessage: '纯音乐，请欣赏',
+      isRateLimited: false,
+      errorReason: null,
       frame: null,
     };
   }
@@ -310,9 +318,11 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
       trackTitle: track.title,
       trackArtist: track.artist,
       isPlaying,
+      resolving: false,
       versionWarning: matchedResolved.versionWarning,
       versionDiffMs: matchedResolved.matchedSong?.durDiffMs ?? null,
-      statusMessage: '已匹配曲目，但网易云暂无同步歌词',
+      isRateLimited: false,
+      errorReason: null,
       frame: null,
     };
   }
@@ -324,9 +334,11 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
       trackTitle: track.title,
       trackArtist: track.artist,
       isPlaying,
+      resolving: false,
       versionWarning: null,
       versionDiffMs: null,
-      statusMessage: '未找到高置信度匹配歌词',
+      isRateLimited: false,
+      errorReason: null,
       frame: null,
     };
   }
@@ -338,11 +350,11 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
       trackTitle: track.title,
       trackArtist: track.artist,
       isPlaying,
+      resolving: false,
       versionWarning: null,
       versionDiffMs: null,
-      statusMessage: matchedResolved.rateLimited
-        ? '网易云触发风控冷却，请稍后重试'
-        : `歌词获取失败：${matchedResolved.error ?? '网络异常'}`,
+      isRateLimited: matchedResolved.rateLimited,
+      errorReason: matchedResolved.error,
       frame: null,
     };
   }
@@ -354,9 +366,11 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
     trackTitle: track.title,
     trackArtist: track.artist,
     isPlaying,
+    resolving: false,
     versionWarning: matchedResolved.versionWarning,
     versionDiffMs: matchedResolved.matchedSong?.durDiffMs ?? null,
-    statusMessage: '',
+    isRateLimited: false,
+    errorReason: null,
     frame,
   };
 }

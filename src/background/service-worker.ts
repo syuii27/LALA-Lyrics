@@ -62,6 +62,7 @@ let hydrationPromise: Promise<void> | null = null;
 let persistQueue: Promise<void> = Promise.resolve();
 let dirtyPlayback = false;
 let dirtyLyrics = false;
+let broadcastTriggeredInTick = false;
 
 function enqueuePersist(opts: { playback?: boolean; lyrics?: boolean } = {}): Promise<void> {
   if (opts.playback) dirtyPlayback = true;
@@ -145,6 +146,7 @@ const coordinator = createTrackResolutionCoordinator({
     return resolved;
   },
   onStateChange() {
+    broadcastTriggeredInTick = true;
     void enqueuePersist({ lyrics: true });
     void broadcastLyricsState();
   },
@@ -323,8 +325,9 @@ async function savePlaybackSnapshot(tabId: number, snapshot: PlaybackSnapshot): 
 
   const prevActiveTrackKey = coordinator.getActiveTrackKey();
   const active = selectActiveSnapshot();
+  broadcastTriggeredInTick = false;
   coordinator.onActiveTrack(active?.track ?? null);
-  if ((active?.track?.trackKey ?? null) !== prevActiveTrackKey) {
+  if (!broadcastTriggeredInTick && (active?.track?.trackKey ?? null) !== prevActiveTrackKey) {
     void broadcastLyricsState();
   }
 
@@ -420,13 +423,17 @@ async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbe
   const track = activeSnapshot?.track ?? null;
 
   if (!track) {
-    throw new Error('当前未检测到正在播放的 Apple Music 曲目，请在 Edge 打开 music.apple.com 并播放任意曲目。');
+    throw new Error('NO_ACTIVE_TRACK');
   }
 
   const now = Date.now();
   if (now < rateLimitUntilMs) {
-    const waitSec = Math.ceil((rateLimitUntilMs - now) / 1000);
-    throw new Error(`网易云接口刚触发限流风控，冷却中（约 ${waitSec} 秒后可重试）。`);
+    const waitSec = Math.max(1, Math.ceil((rateLimitUntilMs - now) / 1000));
+    throw new Error(
+      cooldownIsRateLimit
+        ? `COOLDOWN_RATE_LIMIT:${waitSec}`
+        : `COOLDOWN_NETWORK:${waitSec}`
+    );
   }
 
   const { resolved, matchResult } = await resolveTrackLyricsDetailed(track, {
@@ -441,7 +448,15 @@ async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbe
   });
 
   recordResolutionCooldown(resolved);
-  coordinator.setExternalResolved(resolved);
+  const current = coordinator.getCurrentResolved();
+  const keepExistingReady =
+    resolved.status === 'error' &&
+    current !== null &&
+    current.trackKey === track.trackKey &&
+    current.status === 'ready';
+  if (!keepExistingReady) {
+    coordinator.setExternalResolved(resolved);
+  }
   await enqueuePersist({ lyrics: true });
 
   const jp = matchResult?.enrichedVariants[0] ?? null;

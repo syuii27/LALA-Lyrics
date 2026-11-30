@@ -65,6 +65,21 @@ function formatPreviewLines(lines: LrcLine[]): string {
     .join(' ; ');
 }
 
+function formatProbeErrorMessage(raw: string): string {
+  if (raw === 'NO_ACTIVE_TRACK') {
+    return '当前未检测到正在播放的 Apple Music 曲目，请在 Edge 打开 music.apple.com 并播放任意曲目。';
+  }
+  if (raw.startsWith('COOLDOWN_RATE_LIMIT:')) {
+    const sec = raw.slice('COOLDOWN_RATE_LIMIT:'.length);
+    return `网易云接口刚触发限流风控，冷却中（约 ${sec} 秒后可重试）。`;
+  }
+  if (raw.startsWith('COOLDOWN_NETWORK:')) {
+    const sec = raw.slice('COOLDOWN_NETWORK:'.length);
+    return `网易云接口刚出现不可达或超时，短暂冷却中（约 ${sec} 秒后可重试）。`;
+  }
+  return raw;
+}
+
 function formatStatusLabel(rl: ResolvedLyricsResult): string {
   if (rl.status === 'ready') {
     return rl.hasTranslation ? '已就绪（双语）' : '已就绪（仅原文）';
@@ -253,7 +268,7 @@ probeBtn.addEventListener('click', async () => {
       }
       void fetchState(false);
     } else {
-      const msg = res?.error ?? '探针执行失败（未收到有效响应）';
+      const msg = formatProbeErrorMessage(res?.error ?? '探针执行失败（未收到有效响应）');
       probeOut.textContent = msg;
       statusMsg.textContent = msg;
     }
