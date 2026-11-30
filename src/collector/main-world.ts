@@ -1,15 +1,21 @@
 (() => {
   const CHANNEL = 'AM_LYRICS_COLLECTOR_V1';
   const TIME_THROTTLE_MS = 500;
-  const SEEK_JUMP_SEC = 1.5;
+  const SEEK_DRIFT_THRESHOLD_SEC = 1.5;
 
   const win = window as unknown as Record<string, unknown>;
-  if (win.__amLyricsMainInstalled) {
-    return;
+  if (typeof win.__amLyricsMainTeardown === 'function') {
+    try {
+      (win.__amLyricsMainTeardown as () => void)();
+    } catch {
+      // Ignore cleanup errors from previous script version.
+    }
   }
-  win.__amLyricsMainInstalled = true;
 
   let attachedInstance: Record<string, unknown> | null = null;
+  let detachMusicKitListeners: (() => void) | null = null;
+  let pollTimer: number | null = null;
+  let slowPollTimer: number | null = null;
   let lastEmitAtMs = 0;
   let lastTrackKey = '';
   let lastIsPlaying: boolean | null = null;
@@ -25,12 +31,16 @@
   }
 
   function readAudioTiming(): { currentTime: number | null; duration: number | null } {
-    const audio = document.querySelector('audio');
-    if (!audio) {
+    const audios = Array.from(document.querySelectorAll('audio'));
+    if (audios.length === 0) {
       return { currentTime: null, duration: null };
     }
-    const ct = Number.isFinite(audio.currentTime) ? audio.currentTime : null;
-    const dur = Number.isFinite(audio.duration) ? audio.duration : null;
+    const preferred =
+      audios.find((a) => !a.paused && a.readyState > 0 && Number.isFinite(a.currentTime)) ??
+      audios.find((a) => a.readyState > 0 && Number.isFinite(a.currentTime)) ??
+      audios[0];
+    const ct = Number.isFinite(preferred.currentTime) ? preferred.currentTime : null;
+    const dur = Number.isFinite(preferred.duration) ? preferred.duration : null;
     return { currentTime: ct, duration: dur };
   }
 
@@ -130,9 +140,8 @@
         durationSec,
         audioCurrentTimeSec: audio.currentTime,
         audioDurationSec: audio.duration,
-        hasDocPiP: 'documentPictureInPicture' in window,
         item: rawItem,
-        mediaSession,
+        mediaSession: null,
       };
     } else {
       isPlaying = navigator.mediaSession?.playbackState === 'playing';
@@ -148,7 +157,6 @@
         durationSec: audio.duration,
         audioCurrentTimeSec: audio.currentTime,
         audioDurationSec: audio.duration,
-        hasDocPiP: 'documentPictureInPicture' in window,
         item: null,
         mediaSession,
       };
@@ -156,10 +164,18 @@
 
     const trackChanged = trackSig !== lastTrackKey;
     const playStateChanged = isPlaying !== lastIsPlaying;
+    // Account for wall-clock elapsed time while playing so background throttling does not look like a seek.
+    const elapsedSec =
+      isPlaying && lastIsPlaying === true && lastEmitAtMs > 0
+        ? Math.max(0, (now - lastEmitAtMs) / 1000)
+        : 0;
+    const expectedTimeSec = lastTimeSec !== null ? lastTimeSec + elapsedSec : null;
     const jumped =
+      !trackChanged &&
+      !playStateChanged &&
       currentTimeSec !== null &&
-      lastTimeSec !== null &&
-      Math.abs(currentTimeSec - lastTimeSec) >= SEEK_JUMP_SEC;
+      expectedTimeSec !== null &&
+      Math.abs(currentTimeSec - expectedTimeSec) >= SEEK_DRIFT_THRESHOLD_SEC;
 
     if (!force && !trackChanged && !playStateChanged && !jumped && now - lastEmitAtMs < TIME_THROTTLE_MS) {
       return;
@@ -178,30 +194,60 @@
 
   function attachMusicKit(): boolean {
     const mk = getMusicKitInstance();
-    if (!mk || mk === attachedInstance) {
-      return Boolean(attachedInstance);
+    if (!mk) return false;
+    if (mk === attachedInstance) return true;
+
+    if (detachMusicKitListeners) {
+      detachMusicKitListeners();
+      detachMusicKitListeners = null;
     }
     attachedInstance = mk;
 
     const addListener = mk.addEventListener as
       | ((event: string, fn: (ev?: Record<string, unknown>) => void) => void)
       | undefined;
+    const removeListener = mk.removeEventListener as
+      | ((event: string, fn: (ev?: Record<string, unknown>) => void) => void)
+      | undefined;
 
     if (typeof addListener === 'function') {
-      addListener.call(mk, 'nowPlayingItemDidChange', () => emitSnapshot('nowPlayingItemDidChange', true));
-      addListener.call(mk, 'mediaItemStateDidChange', () => emitSnapshot('mediaItemStateDidChange', true));
-      addListener.call(mk, 'playbackStateDidChange', () => emitSnapshot('playbackStateDidChange', true));
-      addListener.call(mk, 'playbackTimeDidChange', (ev?: Record<string, unknown>) => {
+      const onItem = () => emitSnapshot('nowPlayingItemDidChange', true);
+      const onItemState = () => emitSnapshot('mediaItemStateDidChange', true);
+      const onPlayState = () => emitSnapshot('playbackStateDidChange', true);
+      const onTime = (ev?: Record<string, unknown>) => {
         const evTime = typeof ev?.currentPlaybackTime === 'number' ? ev.currentPlaybackTime : undefined;
         emitSnapshot('playbackTimeDidChange', false, evTime);
-      });
+      };
+
+      addListener.call(mk, 'nowPlayingItemDidChange', onItem);
+      addListener.call(mk, 'mediaItemStateDidChange', onItemState);
+      addListener.call(mk, 'playbackStateDidChange', onPlayState);
+      addListener.call(mk, 'playbackTimeDidChange', onTime);
+
+      detachMusicKitListeners = () => {
+        if (typeof removeListener === 'function') {
+          removeListener.call(mk, 'nowPlayingItemDidChange', onItem);
+          removeListener.call(mk, 'mediaItemStateDidChange', onItemState);
+          removeListener.call(mk, 'playbackStateDidChange', onPlayState);
+          removeListener.call(mk, 'playbackTimeDidChange', onTime);
+        }
+      };
+    }
+
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (slowPollTimer !== null) {
+      window.clearInterval(slowPollTimer);
+      slowPollTimer = null;
     }
 
     emitSnapshot('musickitAttached', true);
     return true;
   }
 
-  window.addEventListener('message', (event: MessageEvent) => {
+  function onWindowMessage(event: MessageEvent) {
     if (event.source !== window || event.origin !== window.location.origin) {
       return;
     }
@@ -210,27 +256,46 @@
       attachMusicKit();
       emitSnapshot('snapshotRequested', true);
     }
-  });
+  }
 
-  document.addEventListener('musickitloaded', () => {
+  function onMusicKitLoaded() {
     attachMusicKit();
-  });
+  }
 
-  // Poll until MusicKit finishes bootstrapping; keep a light fallback poll if unavailable.
+  window.addEventListener('message', onWindowMessage);
+  document.addEventListener('musickitloaded', onMusicKitLoaded);
+
+  // Fast poll for 30s during SPA boot, then downgrade to a light 3s fallback poll until MusicKit attaches.
   let pollCount = 0;
-  const pollTimer = window.setInterval(() => {
+  pollTimer = window.setInterval(() => {
     pollCount += 1;
     if (attachMusicKit()) {
-      window.clearInterval(pollTimer);
       return;
     }
     if (pollCount % 4 === 0) {
       emitSnapshot('fallbackPoll', false);
     }
     if (pollCount >= 60) {
-      window.clearInterval(pollTimer);
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      slowPollTimer = window.setInterval(() => {
+        if (!attachMusicKit()) {
+          emitSnapshot('fallbackPoll', false);
+        }
+      }, 3000);
     }
   }, 500);
+
+  win.__amLyricsMainTeardown = () => {
+    window.removeEventListener('message', onWindowMessage);
+    document.removeEventListener('musickitloaded', onMusicKitLoaded);
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+    if (slowPollTimer !== null) window.clearInterval(slowPollTimer);
+    if (detachMusicKitListeners) detachMusicKitListeners();
+    attachedInstance = null;
+  };
 
   if (!attachMusicKit()) {
     emitSnapshot('initPendingMusicKit', true);

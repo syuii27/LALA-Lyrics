@@ -1,24 +1,37 @@
 import type { NeteaseSongCandidate } from './types.ts';
 
 const TITLE_BRACKET_DECORATION_RE =
-  /\s*[\(\[（【](?:feat\.?|ft\.?|with\b|single\s*ver\.?|album\s*ver\.?|remaster(?:ed)?|live|tv\s*size|short\s*ver\.?|movie\s*ver\.?|ver\.?[^)\]）】]*)[^)\]）】]*[\)\]）】]/gi;
+  /\s*[\(\[（【](?:(?:feat|ft)(?:\.|\b)|with\b|(?:single|album|short|movie|japanese|english|tv)\s+(?:ver\.?|version|size)\b|(?:20\d{2}|19\d{2})?\s*remaster(?:ed)?\b|live\b(?:\s|$)|ver\.?(?:\s|$))[^)\]）】]*[\)\]）】]/gi;
 
-const TITLE_TRAILING_FEAT_RE = /\s+(?:feat\.?|ft\.?)\s*.+$/i;
+const TITLE_TRAILING_FEAT_RE = /\s+(?:feat|ft)(?:\.\s*|\s+).+$/i;
 
-const RELEASE_SUFFIX_RE = /\s*-\s*(?:single|remaster(?:ed)?|ep)$/i;
+const RELEASE_SUFFIX_RE = /\s*-\s*(?:(?:20\d{2}|19\d{2})\s+)?(?:single|remaster(?:ed)?|ep)$/i;
 
 const ALBUM_DECORATION_RE =
   /\s*[\(\[（【](?:deluxe(?:\s+edition)?|remaster(?:ed)?|special\s+edition|single|ep)[\)\]）】]/gi;
 
-const ARTIST_SPLIT_RE = /\s*(?:\/|&|×|、|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*/i;
+const ARTIST_SPLIT_RE = /\s*(?:\/|&|×|、|,|\b(?:feat|ft)(?:\.|\b)|\bwith\b)\s*/i;
 
-const NOISE_CATEGORIES: Array<[string, RegExp]> = [
-  ['cover', /\bcover\b|翻唱|歌ってみた/i],
+const TITLE_NOISE_CATEGORIES: Array<[string, RegExp]> = [
+  ['cover', /\bcover\b|翻唱|歌ってみた|カバー|翻自|原唱/i],
   ['instrumental', /\binstrumental\b|\boff[\s-]*vocal\b|\bkaraoke\b|伴奏|纯音乐|カラオケ/i],
-  ['live', /\blive\b|现场|ライブ/i],
-  ['remix', /\bremix\b|\bdj版?\b|\bsped\s*up\b|\bnightcore\b|\[mixed\]|\bmixed\b/i],
-  ['arrangement', /\bpiano\b|钢琴版|八音盒|\bmusic\s*box\b|オルゴール|\bacoustic\b/i],
+  ['live', /(?<!love\s)\blive\b|现场|ライブ/i],
+  ['remix', /\bremix\b|\bdj\s*版|\bdj\b|\bsped\s*up\b|\bnightcore\b|[\(\[（【]\s*mixed\s*[\)\]）】]/i],
+  [
+    'arrangement',
+    /\bpiano\s*(?:ver\.?|version|arr\.?|cover)\b|钢琴版|八音盒|\bmusic\s*box\b|オルゴール|\bacoustic\s*(?:ver\.?|version|arr\.?)\b/i,
+  ],
 ];
+
+const ALBUM_NOISE_CATEGORIES: Array<[string, RegExp]> = [
+  ['cover', /\bcover\b|翻唱|歌ってみた|カバー/i],
+  ['instrumental', /\binstrumental\b|\boff[\s-]*vocal\b|\bkaraoke\b|伴奏|纯音乐|カラオケ/i],
+  ['live', /[\(\[（【]\s*live\s*[\)\]）】]|\blive\s+(?:in|at)\b|ライブ/i],
+  ['arrangement', /钢琴版|八音盒|\bmusic\s*box\b|オルゴール/i],
+];
+
+const LATIN_RE = /[a-z]/i;
+const CJK_KANA_HANGUL_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 
 export function normalizeText(str: string): string {
   if (!str) return '';
@@ -68,8 +81,9 @@ export function diceSimilarity(a: string, b: string): number {
   const nb = normalizeText(b).replace(/\s+/g, '');
   if (!na || !nb) return 0;
   if (na === nb) return 1;
+  // Require exact equality for single-character tokens so "A" never matches "Marigold".
   if (na.length < 2 || nb.length < 2) {
-    return na.includes(nb) || nb.includes(na) ? 0.8 : 0;
+    return 0;
   }
 
   const bigrams = new Map<string, number>();
@@ -125,18 +139,57 @@ export function bestSimilarity(
   return best;
 }
 
+function scriptBucket(text: string): 'latin' | 'cjk' | 'mixed' | 'other' {
+  const hasLatin = LATIN_RE.test(text);
+  const hasCjk = CJK_KANA_HANGUL_RE.test(text);
+  if (hasLatin && hasCjk) return 'mixed';
+  if (hasLatin) return 'latin';
+  if (hasCjk) return 'cjk';
+  return 'other';
+}
+
 /**
- * Penalize covers, instrumentals, live versions, remixes, and piano/music-box arrangements
- * unless the source track title explicitly carries the same tag.
+ * True when source and candidate titles live in different scripts (e.g. Romanized/English vs CJK/Kana),
+ * justifying artist+duration rescue when literal title similarity is near zero.
  */
-export function detectVersionPenalty(sourceTitles: string[], cand: NeteaseSongCandidate): number {
-  const srcJoined = sourceTitles.join(' ');
-  const candJoined = `${cand.name} ${cand.alias.join(' ')} ${cand.album}`;
-  let penalty = 0;
-  for (const [, re] of NOISE_CATEGORIES) {
-    if (re.test(candJoined) && !re.test(srcJoined)) {
-      penalty += 0.35;
+export function hasCrossScriptTitles(sourceTitles: string[], candTitles: string[]): boolean {
+  for (const s of sourceTitles) {
+    const sb = scriptBucket(stripTitleDecorations(s));
+    if (sb !== 'latin' && sb !== 'cjk') continue;
+    for (const c of candTitles) {
+      const cb = scriptBucket(stripTitleDecorations(c));
+      if ((sb === 'latin' && cb === 'cjk') || (sb === 'cjk' && cb === 'latin')) {
+        return true;
+      }
     }
   }
-  return Number(penalty.toFixed(2));
+  return false;
+}
+
+/**
+ * Penalize covers, instrumentals, live versions, remixes, and piano/music-box arrangements
+ * unless the source track metadata explicitly carries the same tag.
+ * Album checks use stricter patterns so studio albums like "Love Live!" or "Piano Man" are not penalized.
+ */
+export function detectVersionPenalty(
+  sourceTitles: string[],
+  sourceAlbums: string[],
+  cand: NeteaseSongCandidate
+): number {
+  const srcJoined = `${sourceTitles.join(' ')} ${sourceAlbums.join(' ')}`;
+  const candTitleAndAlias = `${cand.name} ${cand.alias.join(' ')}`;
+  const matchedCategories = new Set<string>();
+
+  for (const [cat, re] of TITLE_NOISE_CATEGORIES) {
+    if (re.test(candTitleAndAlias) && !re.test(srcJoined)) {
+      matchedCategories.add(cat);
+    }
+  }
+  for (const [cat, re] of ALBUM_NOISE_CATEGORIES) {
+    if (re.test(cand.album) && !re.test(srcJoined)) {
+      matchedCategories.add(cat);
+    }
+  }
+
+  return Number((matchedCategories.size * 0.35).toFixed(2));
 }

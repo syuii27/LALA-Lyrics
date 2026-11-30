@@ -4,9 +4,13 @@ import { stripTitleDecorations } from '../src/core/text-normalize.ts';
 
 /**
  * Reproducible offline fixture recorder for the 22-track "Singles" benchmark playlist.
+ * Usage (requires network access):
+ *   node scripts/record-fixtures.mjs          # incrementally fill missing queries
+ *   node scripts/record-fixtures.mjs --fresh  # re-record all queries from scratch
  * Queries iTunes JP lookup (1 batch call) and NetEase /api/cloudsearch/pc (paced) and writes
  * sanitized minimal JSON into tests/fixtures/singles-22.json for deterministic offline tests.
  */
+const ROOT = path.resolve(import.meta.dirname, '..');
 const SINGLES_22 = [
   { idx: 1, catalogId: '1402042897', title: 'Marigold', artist: '爱缪', album: 'Marigold - Single', durationMs: 308107, expectedNeteaseAvailable: true, expectedTitlePattern: 'マリーゴールド|Marigold', expectedArtistPattern: 'あいみょん', expectedClass: 'exact' },
   { idx: 2, catalogId: '1593192137', title: '金盞花は遥か遠く', artist: 'anone', album: '金盞花は遥か遠く - Single', durationMs: 241187, expectedNeteaseAvailable: false, expectedTitlePattern: null, expectedArtistPattern: null, expectedClass: 'unmatched' },
@@ -62,21 +66,23 @@ async function fetchNetease(keyword, limit) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Referer: 'https://music.163.com/',
     },
     body: body.toString(),
   });
+  if (!res.ok) {
+    throw new Error(`NetEase HTTP ${res.status} for "${keyword}"`);
+  }
   const json = await res.json();
   if (json.code !== 200) {
     throw new Error(`NetEase non-200 for "${keyword}": code=${json.code} msg=${json.message || json.msg}`);
   }
   const songs = (json.result?.songs || []).map(sanitizeSong);
-  return { code: json.code, songs };
+  return { code: json.code, limit, songs };
 }
 
 async function main() {
   const fresh = process.argv.includes('--fresh');
-  const outPath = path.join(process.cwd(), 'tests', 'fixtures', 'singles-22.json');
+  const outPath = path.join(ROOT, 'tests', 'fixtures', 'singles-22.json');
   let existing = null;
   if (!fresh) {
     try {
@@ -141,7 +147,9 @@ async function main() {
   const neteaseSearch = { ...(existing?.neteaseSearch ?? {}) };
   const missing = [...querySpecs.entries()].filter(([k, limit]) => {
     const prev = neteaseSearch[k];
-    return !prev || (limit > 10 && prev.songs.length <= 10);
+    if (!prev) return true;
+    const prevLimit = typeof prev.limit === 'number' ? prev.limit : prev.songs.length;
+    return limit > prevLimit;
   });
 
   console.log(`Recording ${missing.length} missing NetEase queries (${querySpecs.size} total)...`);

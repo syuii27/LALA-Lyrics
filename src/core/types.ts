@@ -1,6 +1,6 @@
 export type CollectorSource = 'musickit' | 'mediaSession' | 'none';
 
-export type CatalogIdSource = 'playParams.catalogId' | 'item.id' | 'none';
+export type CatalogIdSource = 'playParams.catalogId' | 'playParams.id' | 'item.id' | 'none';
 
 export interface RawMusicKitItem {
   id?: string | null;
@@ -33,7 +33,6 @@ export interface RawPlaybackPayload {
   durationSec?: number | null;
   audioCurrentTimeSec?: number | null;
   audioDurationSec?: number | null;
-  hasDocPiP?: boolean | null;
   item?: RawMusicKitItem | null;
   mediaSession?: RawMediaSessionInfo | null;
 }
@@ -60,7 +59,6 @@ export interface PlaybackSnapshot {
   rawCurrentTimeSec: number | null;
   audioCurrentTimeSec: number | null;
   isIntegerTimeSec: boolean | null;
-  hasDocPiP: boolean;
   track: NormalizedTrack | null;
 }
 
@@ -115,8 +113,17 @@ export interface QueryTrace {
   keyword: string;
   limit: number;
   ok: boolean;
+  httpStatus: number | null;
   code: number | null;
+  isRateLimited: boolean;
   resultCount: number;
+  error: string | null;
+}
+
+export interface ItunesLookupStatus {
+  attempted: boolean;
+  ok: boolean;
+  httpStatus: number | null;
   error: string | null;
 }
 
@@ -129,7 +136,9 @@ export interface MatchResult {
   sameSongAlternates: RankedCandidate[];
   topCandidates: RankedCandidate[];
   enrichedVariants: CatalogMetaVariant[];
+  itunesStatus: ItunesLookupStatus;
   queriesRun: QueryTrace[];
+  rateLimited: boolean;
   fromNegativeCache: boolean;
   error: string | null;
 }
@@ -156,11 +165,26 @@ export interface NeteaseSearchResponse {
   error: string | null;
 }
 
+export interface NeteaseLyricResponse {
+  ok: boolean;
+  httpStatus: number | null;
+  code: number | null;
+  isRateLimited: boolean;
+  lrc: string;
+  tlyric: string;
+  lrcSyncedLines: number;
+  tlyricSyncedLines: number;
+  isInstrumental: boolean;
+  error: string | null;
+}
+
 export type ItunesLookupFn = (catalogId: string, country: string) => Promise<ItunesLookupResponse>;
 
 export type NeteaseSearchFn = (keyword: string, limit: number) => Promise<NeteaseSearchResponse>;
 
-export interface Step1ProbeReport {
+export type NeteaseLyricFn = (songId: number) => Promise<NeteaseLyricResponse>;
+
+export interface DiagnosticProbeReport {
   probedAtIso: string;
   queryUsed: string;
   catalogIdUsed: string | null;
@@ -199,5 +223,5 @@ export interface Step1ProbeReport {
     isInstrumental: boolean;
     error: string | null;
   };
-  matchResult?: MatchResult | null;
+  matchResult: MatchResult | null;
 }

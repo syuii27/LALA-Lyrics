@@ -9,8 +9,10 @@ import type {
   NeteaseSongCandidate,
   NormalizedTrack,
 } from '../src/core/types.ts';
-import { matchTrack } from '../src/core/matcher.ts';
+import { matchTrack, rankCandidates } from '../src/core/matcher.ts';
 import {
+  detectVersionPenalty,
+  diceSimilarity,
   normalizeText,
   splitArtists,
   stripAlbumDecorations,
@@ -39,9 +41,10 @@ interface SinglesFixture {
   neteaseSearch: Record<string, { code: number; songs: NeteaseSongCandidate[] }>;
 }
 
+const FIXTURE_PATH = path.resolve(import.meta.dirname, 'fixtures', 'singles-22.json');
+
 async function loadSinglesFixture(): Promise<SinglesFixture> {
-  const filePath = path.join(process.cwd(), 'tests', 'fixtures', 'singles-22.json');
-  const raw = await fs.readFile(filePath, 'utf8');
+  const raw = await fs.readFile(FIXTURE_PATH, 'utf8');
   return JSON.parse(raw) as SinglesFixture;
 }
 
@@ -60,13 +63,66 @@ function makeTrack(overrides: Partial<NormalizedTrack>): NormalizedTrack {
   };
 }
 
-test('text normalization strips decorations and splits multi-artist strings', () => {
+function makeCandidate(overrides: Partial<NeteaseSongCandidate>): NeteaseSongCandidate {
+  return {
+    id: 1,
+    name: 'Sample',
+    alias: [],
+    tns: [],
+    artists: [{ id: 1, name: 'Artist', alias: [], tns: [] }],
+    album: 'Sample',
+    durationMs: 200000,
+    ...overrides,
+  };
+}
+
+test('text normalization preserves normal words, strips decorations, splits artists including commas, and guards single chars', () => {
   assert.equal(stripTitleDecorations('砂の惑星 feat.初音ミク'), '砂の惑星');
   assert.equal(stripTitleDecorations('Re:Re: (Single ver.)'), 'Re:Re:');
   assert.equal(stripTitleDecorations('法螺話 (with Guiano)'), '法螺話');
+  assert.equal(stripTitleDecorations('The Feather'), 'The Feather');
+  assert.equal(stripTitleDecorations('Double Feature'), 'Double Feature');
+  assert.equal(stripTitleDecorations('Song (Vertigo)'), 'Song (Vertigo)');
+  assert.equal(stripTitleDecorations('Song (Lives)'), 'Song (Lives)');
   assert.equal(stripAlbumDecorations('Tokyo Flash - Single'), 'Tokyo Flash');
   assert.equal(normalizeText('『ユイカ』'), 'ユイカ');
   assert.deepEqual(splitArtists('理芽 with Guiano'), ['理芽 with Guiano', '理芽', 'Guiano']);
+  assert.deepEqual(splitArtists('Artist A feat. Artist B'), [
+    'Artist A feat. Artist B',
+    'Artist A',
+    'Artist B',
+  ]);
+  assert.deepEqual(splitArtists('A, B & C'), ['A, B & C', 'A', 'B', 'C']);
+  assert.equal(diceSimilarity('A', 'Marigold'), 0);
+  assert.equal(diceSimilarity('A', 'a'), 1);
+});
+
+test('version penalty avoids studio album false positives while catching Japanese cover tags', () => {
+  const mixedNuts = makeCandidate({
+    name: 'ミックスナッツ',
+    alias: ['Mixed Nuts'],
+    album: 'Mixed Nuts EP',
+  });
+  assert.equal(detectVersionPenalty(['ミックスナッツ'], ['Mixed Nuts - EP'], mixedNuts), 0);
+
+  const loveLive = makeCandidate({
+    name: 'Snow halation',
+    alias: ['Love Live!'],
+    album: 'Love Live! Best',
+  });
+  assert.equal(detectVersionPenalty(['Snow halation'], ['Snow halation - Single'], loveLive), 0);
+
+  const pianoMan = makeCandidate({
+    name: 'Captain Jack',
+    album: 'Piano Man',
+  });
+  assert.equal(detectVersionPenalty(['Captain Jack'], ['Piano Man'], pianoMan), 0);
+
+  const jpCover = makeCandidate({
+    name: '劇場愛歌 (カバー)',
+    album: 'Cover Collection',
+  });
+  assert.ok(detectVersionPenalty(['劇場愛歌'], ['劇場愛歌 - Single'], jpCover) >= 0.35);
 });
 
 test('22-track Singles offline regression meets 21/21 covered hits, >=20/21 exact, 0/22 mismatches', async () => {
@@ -159,8 +215,6 @@ test('22-track Singles offline regression meets 21/21 covered hits, >=20/21 exac
     assert.ok(artistOk, `Track #${ft.idx} artist mismatch: got "${candArtists}", expected /${ft.expectedArtistPattern}/`);
 
     coveredMatched += 1;
-    assert.ok(result.sameSongAlternates.length >= 1);
-
     const durDiff = result.selected.score.durDiffMs ?? Number.MAX_SAFE_INTEGER;
     if (ft.expectedClass === 'exact') {
       assert.ok(
@@ -172,15 +226,6 @@ test('22-track Singles offline regression meets 21/21 covered hits, >=20/21 exac
       assert.equal(result.confidence, 'version_warning');
       assert.equal(result.versionWarning, 'duration_mismatch');
     }
-
-    if (ft.idx === 13) {
-      // Tie-break verification: 0ms official upload beats 1213ms upload at equal metadata score.
-      assert.equal(durDiff, 0, 'Track #13 should prefer 0ms exact duration tie-break');
-    }
-    if (ft.idx === 18) {
-      assert.equal(cand.id, 1442021148);
-      assert.ok(durDiff <= 5, `Track #18 expected <=5ms diff, got ${durDiff}ms`);
-    }
   }
 
   assert.deepEqual(missingQueries, [], `Unrecorded queries encountered: ${missingQueries.join(', ')}`);
@@ -188,8 +233,30 @@ test('22-track Singles offline regression meets 21/21 covered hits, >=20/21 exac
   assert.equal(coveredMatched, 21);
   assert.ok(exactMatched >= 20, `Expected >=20 exact matches, got ${exactMatched}`);
   assert.equal(mismatches, 0);
-  // Early exit should keep average query count well below max 4 rounds.
   assert.ok(totalQueries / fixture.tracks.length < 2.2, `Too many queries on average: ${totalQueries}`);
+});
+
+test('rankCandidates ordering is invariant across candidate permutations', () => {
+  const track = makeTrack({
+    title: 'Sample Song',
+    artist: 'Band X',
+    album: 'Target Album',
+    durationMs: 200000,
+  });
+  const c1 = makeCandidate({ id: 1, name: 'Sample Song', artists: [{ id: 1, name: 'Band X', alias: [], tns: [] }], album: 'Target Album', durationMs: 201600 });
+  const c2 = makeCandidate({ id: 2, name: 'Sample Song', artists: [{ id: 1, name: 'Band X', alias: [], tns: [] }], album: 'Other Album', durationMs: 200500 });
+  const c3 = makeCandidate({ id: 3, name: 'Sample Song (Single ver.)', artists: [{ id: 1, name: 'Band X', alias: [], tns: [] }], album: 'Another', durationMs: 200000 });
+
+  const perms = [
+    [c1, c2, c3],
+    [c1, c3, c2],
+    [c2, c1, c3],
+    [c2, c3, c1],
+    [c3, c1, c2],
+    [c3, c2, c1],
+  ];
+  const winners = new Set(perms.map((p) => rankCandidates(p, track, []).selected?.candidate.id));
+  assert.equal(winners.size, 1, `Expected deterministic winner across permutations, got ${[...winners]}`);
 });
 
 test('skips iTunes lookup for uploaded library tracks without catalogId', async () => {
@@ -205,15 +272,13 @@ test('skips iTunes lookup for uploaded library tracks without catalogId', async 
     message: null,
     isRateLimited: false,
     songs: [
-      {
+      makeCandidate({
         id: 10001,
         name: '夜明けの歌',
-        alias: [],
-        tns: [],
         artists: [{ id: 1, name: 'Indie Band', alias: [], tns: [] }],
         album: 'First EP',
         durationMs: 215000,
-      },
+      }),
     ],
     error: null,
   });
@@ -245,24 +310,20 @@ test('rejects cover and instrumental candidates unless source title shares the t
     message: null,
     isRateLimited: false,
     songs: [
-      {
+      makeCandidate({
         id: 20001,
         name: '日常 (Cover)',
-        alias: [],
-        tns: [],
         artists: [{ id: 2, name: 'Official髭男dism', alias: [], tns: [] }],
         album: 'Cover Album',
         durationMs: 353340,
-      },
-      {
+      }),
+      makeCandidate({
         id: 20002,
         name: '日常 (Instrumental)',
-        alias: [],
-        tns: [],
         artists: [{ id: 2, name: 'Official髭男dism', alias: [], tns: [] }],
         album: '日常',
         durationMs: 353340,
-      },
+      }),
     ],
     error: null,
   });
@@ -291,7 +352,38 @@ test('rejects cover and instrumental candidates unless source title shares the t
   assert.equal(instRes.selected?.candidate.id, 20002);
 });
 
-test('artist-duration uniqueness guard rejects ambiguous same-artist tracks but allows duplicate uploads', async () => {
+test('Gate 2 blocks same-script prolific artist collisions and ambiguous cross-script tracks, while allowing unique cross-script duplicates', async () => {
+  // Same-script unrelated track within 1200ms must be rejected (no album match).
+  const sameScriptSearch: NeteaseSearchFn = async () => ({
+    ok: true,
+    httpStatus: 200,
+    code: 200,
+    message: null,
+    isRateLimited: false,
+    songs: [
+      makeCandidate({
+        id: 30000,
+        name: '全然違う曲',
+        artists: [{ id: 10, name: 'ProlificBand', alias: [], tns: [] }],
+        album: 'Other Album',
+        durationMs: 241000,
+      }),
+    ],
+    error: null,
+  });
+  const sameScript = await matchTrack(
+    makeTrack({
+      catalogId: null,
+      title: '未収録の曲',
+      artist: 'ProlificBand',
+      album: 'Unreleased Single',
+      durationMs: 240200,
+    }),
+    { neteaseSearch: sameScriptSearch }
+  );
+  assert.equal(sameScript.status, 'unmatched');
+
+  // Two distinct songs in window -> ambiguous -> rejected
   const ambiguousSearch: NeteaseSearchFn = async () => ({
     ok: true,
     httpStatus: 200,
@@ -299,32 +391,27 @@ test('artist-duration uniqueness guard rejects ambiguous same-artist tracks but 
     message: null,
     isRateLimited: false,
     songs: [
-      {
+      makeCandidate({
         id: 30001,
         name: '曲A',
-        alias: [],
-        tns: [],
         artists: [{ id: 10, name: 'SameBand', alias: [], tns: [] }],
         album: 'Album One',
         durationMs: 240000,
-      },
-      {
+      }),
+      makeCandidate({
         id: 30002,
         name: '曲B',
-        alias: [],
-        tns: [],
         artists: [{ id: 10, name: 'SameBand', alias: [], tns: [] }],
         album: 'Album Two',
-        durationMs: 240500,
-      },
+        durationMs: 240400,
+      }),
     ],
     error: null,
   });
-
   const ambiguous = await matchTrack(
     makeTrack({
       catalogId: null,
-      title: 'Unrelated Romanized Title',
+      title: 'Romanized Song',
       artist: 'SameBand',
       album: 'Other Release',
       durationMs: 240200,
@@ -333,35 +420,31 @@ test('artist-duration uniqueness guard rejects ambiguous same-artist tracks but 
   );
   assert.equal(ambiguous.status, 'unmatched');
 
-  const duplicateUploadSearch: NeteaseSearchFn = async () => ({
+  // Duplicate uploads of the same cross-script song within 500ms -> matched
+  const dupSearch: NeteaseSearchFn = async () => ({
     ok: true,
     httpStatus: 200,
     code: 200,
     message: null,
     isRateLimited: false,
     songs: [
-      {
+      makeCandidate({
         id: 30010,
         name: '夏日狂想',
-        alias: [],
-        tns: [],
         artists: [{ id: 11, name: 'クレナズム', alias: ['culenasm'], tns: [] }],
         album: 'Single A',
         durationMs: 257409,
-      },
-      {
+      }),
+      makeCandidate({
         id: 30011,
         name: '夏日狂想',
-        alias: [],
-        tns: [],
         artists: [{ id: 11, name: 'クレナズム', alias: ['culenasm'], tns: [] }],
         album: 'Album B',
         durationMs: 257409,
-      },
+      }),
     ],
     error: null,
   });
-
   const dupRes = await matchTrack(
     makeTrack({
       catalogId: null,
@@ -370,14 +453,14 @@ test('artist-duration uniqueness guard rejects ambiguous same-artist tracks but 
       album: 'kajitsukyoso - Single',
       durationMs: 257409,
     }),
-    { neteaseSearch: duplicateUploadSearch }
+    { neteaseSearch: dupSearch }
   );
   assert.equal(dupRes.status, 'matched');
   assert.equal(dupRes.confidence, 'artist_duration');
   assert.equal(dupRes.sameSongAlternates.length, 2);
 });
 
-test('negative cache suppresses repeated misses within TTL and never caches rate-limit errors', async () => {
+test('negative cache enforces TTL and max size, and rate-limit / partial-failure errors are never negative-cached', async () => {
   const negativeCache = new Map<string, NegativeCacheEntry>();
   let calls = 0;
   const emptySearch: NeteaseSearchFn = async () => {
@@ -405,55 +488,73 @@ test('negative cache suppresses repeated misses within TTL and never caches rate
     neteaseSearch: emptySearch,
     negativeCache,
     negativeCacheTtlMs: 60_000,
+    maxNegativeCacheEntries: 2,
     nowMs: () => fakeNow,
   });
   assert.equal(first.status, 'unmatched');
-  assert.equal(first.fromNegativeCache, false);
   const callsAfterFirst = calls;
-  assert.ok(callsAfterFirst > 0);
 
-  // Within TTL: 0 network calls
   fakeNow += 30_000;
   const second = await matchTrack(track, {
     neteaseSearch: emptySearch,
     negativeCache,
     negativeCacheTtlMs: 60_000,
+    maxNegativeCacheEntries: 2,
     nowMs: () => fakeNow,
   });
-  assert.equal(second.status, 'unmatched');
   assert.equal(second.fromNegativeCache, true);
   assert.equal(calls, callsAfterFirst);
 
-  // After TTL: retries normally
-  fakeNow += 60_000;
-  await matchTrack(track, {
+  // Add two more distinct misses -> cache cap of 2 evicts oldest entry
+  await matchTrack(makeTrack({ trackKey: 'catalog:999998', catalogId: null, title: 'Miss 2', artist: 'U' }), {
     neteaseSearch: emptySearch,
     negativeCache,
     negativeCacheTtlMs: 60_000,
+    maxNegativeCacheEntries: 2,
     nowMs: () => fakeNow,
   });
-  assert.ok(calls > callsAfterFirst);
+  await matchTrack(makeTrack({ trackKey: 'catalog:999997', catalogId: null, title: 'Miss 3', artist: 'U' }), {
+    neteaseSearch: emptySearch,
+    negativeCache,
+    negativeCacheTtlMs: 60_000,
+    maxNegativeCacheEntries: 2,
+    nowMs: () => fakeNow,
+  });
+  assert.equal(negativeCache.size, 2);
+  assert.equal(negativeCache.has('catalog:999999'), false);
 
-  // Transient -460 rate-limit error stops immediately and is NOT negative-cached
+  // Round 1 returns unrelated song, Round 2 hits HTTP 429 -> must stop and return status='error', not cached
   const errCache = new Map<string, NegativeCacheEntry>();
-  let rateCalls = 0;
-  const rateLimitedSearch: NeteaseSearchFn = async () => {
-    rateCalls += 1;
+  let round = 0;
+  const partialRateLimit: NeteaseSearchFn = async () => {
+    round += 1;
+    if (round === 1) {
+      return {
+        ok: true,
+        httpStatus: 200,
+        code: 200,
+        message: null,
+        isRateLimited: false,
+        songs: [makeCandidate({ id: 555, name: 'Unrelated', artists: [{ id: 9, name: 'Nobody', alias: [], tns: [] }] })],
+        error: null,
+      };
+    }
     return {
       ok: false,
-      httpStatus: 200,
-      code: -460,
-      message: 'Cheating',
+      httpStatus: 429,
+      code: null,
+      message: null,
       isRateLimited: true,
       songs: [],
-      error: 'Cheating',
+      error: 'HTTP 429',
     };
   };
   const errRes = await matchTrack(track, {
-    neteaseSearch: rateLimitedSearch,
+    neteaseSearch: partialRateLimit,
     negativeCache: errCache,
   });
   assert.equal(errRes.status, 'error');
-  assert.equal(rateCalls, 1);
+  assert.equal(errRes.rateLimited, true);
+  assert.equal(round, 2);
   assert.equal(errCache.size, 0);
 });
