@@ -8,6 +8,10 @@
 - REQUIREMENTS.md：当前最小需求、暂不做项与验收标准的唯一来源。做方案设计、判断功能是否在范围或修改需求前读。
 - PROGRESS.md：现在在哪，记录规则在它开头。每次开始读，结束时覆盖更新。
 - DECISIONS.md：为什么这样定，记录规则在它开头。要改相关做法前读。
+- src/：扩展源码。`core/` 为无 DOM 依赖的纯 TypeScript 核心模块，`collector/` 负责 Apple Music 网页状态采集，`background/` 为 MV3 service worker，`popup/` 为诊断/控制弹窗。
+- scripts/：本地构建与辅助脚本（`build.mjs` 使用 Node 24 内置类型剥离生成 `dist/`，零外部依赖）。
+- tests/：基于 `node:test` 的本地离线回归测试，直接运行 TypeScript 核心模块。
+- dist/：构建生成的 Edge 解压缩扩展目录，不进 git，可由 `npm.cmd run build` 重新生成。
 - tmp/：可重新生成的输出，不进 git，可以随时整个删掉。
 
 ## 规则

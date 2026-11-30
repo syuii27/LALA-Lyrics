@@ -1,5 +1,6 @@
 # Regenerable outputs
 tmp/
+dist/
 
 # Secrets and local environment
 .env

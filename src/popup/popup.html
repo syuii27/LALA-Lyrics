@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lyrics Step 1 探针</title>
+    <style>
+      body {
+        width: 390px;
+        margin: 0;
+        padding: 12px;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        font-size: 13px;
+        color: #18181b;
+        background: #fafafa;
+      }
+      h1 {
+        margin: 0 0 8px 0;
+        font-size: 15px;
+      }
+      h2 {
+        margin: 12px 0 6px 0;
+        font-size: 13px;
+        color: #3f3f46;
+      }
+      .card {
+        background: #ffffff;
+        border: 1px solid #e4e4e7;
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 2px 0;
+        border-bottom: 1px solid #f4f4f5;
+      }
+      .row:last-child {
+        border-bottom: none;
+      }
+      .label {
+        color: #71717a;
+        flex-shrink: 0;
+      }
+      .value {
+        text-align: right;
+        word-break: break-all;
+        font-family: Consolas, monospace;
+        font-size: 12px;
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        margin-top: 10px;
+        flex-wrap: wrap;
+      }
+      button {
+        padding: 6px 10px;
+        border: 1px solid #d4d4d8;
+        border-radius: 5px;
+        background: #ffffff;
+        color: #18181b;
+        cursor: pointer;
+        font-size: 12px;
+      }
+      button.primary {
+        background: #18181b;
+        color: #ffffff;
+        border-color: #18181b;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      pre {
+        margin: 0;
+        padding: 8px;
+        background: #18181b;
+        color: #e4e4e7;
+        border-radius: 6px;
+        font-size: 11px;
+        max-height: 180px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .status {
+        margin-top: 6px;
+        font-size: 12px;
+        color: #52525b;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Apple Music 采集与连通性探针（Step 1）</h1>
+
+    <h2>当前播放状态</h2>
+    <div id="stateCard" class="card">正在读取...</div>
+
+    <div class="actions">
+      <button id="refreshBtn" type="button">刷新状态</button>
+      <button id="probeBtn" class="primary" type="button">实测网易云与 iTunes 连通性</button>
+      <button id="copyBtn" type="button">复制诊断 JSON</button>
+    </div>
+    <div id="statusMsg" class="status"></div>
+
+    <h2>Service Worker 连通性结果</h2>
+    <pre id="probeOut">尚未运行。点击上方按钮开始测试。</pre>
+
+    <h2>最近事件日志</h2>
+    <pre id="eventsOut">暂无事件。</pre>
+
+    <script type="module" src="./popup.js"></script>
+  </body>
+</html>

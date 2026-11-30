@@ -1,0 +1,14 @@
+{
+  "name": "apple-music-web-lyrics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bilingual synced lyrics extension for Apple Music Web on Windows Edge",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

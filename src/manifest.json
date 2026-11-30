@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "Lyrics for Apple Music Web",
+  "version": "0.1.0",
+  "description": "Bilingual synced lyrics for Apple Music Web on Windows Edge.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://music.apple.com/*",
+    "https://music.163.com/*",
+    "https://itunes.apple.com/*"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Lyrics Probe",
+    "default_popup": "popup/popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://music.apple.com/*"
+      ],
+      "js": [
+        "collector/main-world.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://music.apple.com/*"
+      ],
+      "js": [
+        "collector/bridge.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    }
+  ]
+}
