@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "description": "Bilingual synced lyrics for Apple Music Web on Windows Edge.",
   "permissions": [
-    "storage"
+    "storage",
+    "scripting"
   ],
   "host_permissions": [
     "https://music.apple.com/*",

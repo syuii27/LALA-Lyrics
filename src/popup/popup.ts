@@ -3,6 +3,7 @@ import type { PlaybackSnapshot, Step1ProbeReport } from '../core/types.ts';
 interface StateResponse {
   snapshot: PlaybackSnapshot | null;
   recentEvents: Array<Record<string, unknown>>;
+  appleMusicTabs?: number;
   error?: string;
 }
 
@@ -38,9 +39,15 @@ function renderState(res: StateResponse) {
   }
   const snap = res.snapshot;
   if (!snap || !snap.track) {
+    const tabCount = res.appleMusicTabs ?? 0;
+    const hint =
+      tabCount > 0
+        ? `已检测到 ${tabCount} 个 music.apple.com 标签页，但当前无正在播放曲目；请点播任意歌曲或刷新页面`
+        : '未检测到 music.apple.com 标签页，请在 Edge 打开 Apple Music 网页版并播放曲目';
     stateCard.append(
       row('采集源', snap?.source ?? '未连接'),
-      row('提示', '请在 Edge 打开 music.apple.com 并播放任意曲目')
+      row('检测标签页', String(tabCount)),
+      row('提示', hint)
     );
   } else {
     const t = snap.track;

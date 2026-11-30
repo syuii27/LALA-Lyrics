@@ -98,20 +98,47 @@ async function savePlaybackSnapshot(snapshot: PlaybackSnapshot): Promise<void> {
   }
 }
 
-async function requestFreshSnapshotFromAppleMusicTabs(): Promise<void> {
+async function ensureTabConnected(tabId: number): Promise<boolean> {
   try {
-    const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' });
-    await Promise.all(
-      tabs
-        .filter((tab) => typeof tab.id === 'number')
-        .map((tab) =>
-          chrome.tabs.sendMessage(tab.id as number, { type: 'REQUEST_SNAPSHOT' }).catch(() => null)
-        )
-    );
+    await chrome.tabs.sendMessage(tabId, { type: 'REQUEST_SNAPSHOT' });
+    return true;
   } catch {
-    // Ignore if no Apple Music tab is open or bridge has not initialized yet.
+    // Existing tabs opened before extension install/reload lose their isolated bridge; re-inject safely.
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['collector/main-world.js'],
+        world: 'MAIN',
+      });
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['collector/bridge.js'],
+        world: 'ISOLATED',
+      });
+      await chrome.tabs.sendMessage(tabId, { type: 'REQUEST_SNAPSHOT' });
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
+
+async function requestFreshSnapshotFromAppleMusicTabs(): Promise<number> {
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' });
+    const tabIds = tabs
+      .map((tab) => tab.id)
+      .filter((id): id is number => typeof id === 'number');
+    await Promise.all(tabIds.map((id) => ensureTabConnected(id)));
+    return tabIds.length;
+  } catch {
+    return 0;
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  requestFreshSnapshotFromAppleMusicTabs().catch(() => {});
+});
 
 function countSyncedLines(lrcText: string): number {
   return (lrcText.match(/^\[\d{2}:\d{2}(?:\.\d{1,3})?\]/gm) || []).length;
@@ -220,12 +247,20 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
   if (message?.type === 'GET_STATE') {
     (async () => {
       await loadPersistedState();
-      if (message.payload === 'refresh') {
-        await requestFreshSnapshotFromAppleMusicTabs();
+      let appleMusicTabs = 0;
+      if (message.payload === 'refresh' || latestSnapshot === null) {
+        appleMusicTabs = await requestFreshSnapshotFromAppleMusicTabs();
+        if (latestSnapshot === null && appleMusicTabs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+      } else {
+        const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' }).catch(() => []);
+        appleMusicTabs = tabs.length;
       }
       sendResponse({
         snapshot: latestSnapshot,
         recentEvents,
+        appleMusicTabs,
       });
     })().catch((err) => {
       sendResponse({ error: err instanceof Error ? err.message : String(err) });
