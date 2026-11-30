@@ -1,13 +1,26 @@
-import type { DiagnosticProbeReport, PlaybackSnapshot } from '../core/types.ts';
+import type {
+  DiagnosticProbeReport,
+  LrcLine,
+  PlaybackSnapshot,
+  ResolvedLyricsResult,
+} from '../core/types.ts';
 
 interface StateResponse {
   snapshot: PlaybackSnapshot | null;
+  resolvedLyrics?: ResolvedLyricsResult | null;
+  resolving?: boolean;
+  sessionCache?: {
+    lyricsCount: number;
+    negativeCount: number;
+    rateLimitRemainingMs: number;
+  };
   recentEvents: Array<Record<string, unknown>>;
   appleMusicTabs?: number;
   error?: string;
 }
 
 const stateCard = document.getElementById('stateCard') as HTMLDivElement;
+const lyricsCard = document.getElementById('lyricsCard') as HTMLDivElement;
 const probeOut = document.getElementById('probeOut') as HTMLPreElement;
 const eventsOut = document.getElementById('eventsOut') as HTMLPreElement;
 const statusMsg = document.getElementById('statusMsg') as HTMLDivElement;
@@ -33,6 +46,100 @@ function row(label: string, value: string): HTMLDivElement {
   return div;
 }
 
+function formatMs(ms: number): string {
+  const totalSec = Math.floor(ms / 1000);
+  const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const s = String(totalSec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function formatPreviewLines(lines: LrcLine[]): string {
+  const sample = lines.slice(0, 2);
+  if (sample.length === 0) return '(无)';
+  return sample
+    .map((line) =>
+      line.translation
+        ? `[${formatMs(line.timeMs)}] ${line.text} / ${line.translation}`
+        : `[${formatMs(line.timeMs)}] ${line.text}`
+    )
+    .join(' ; ');
+}
+
+function formatStatusLabel(rl: ResolvedLyricsResult): string {
+  if (rl.status === 'ready') {
+    return rl.hasTranslation ? '已就绪（双语）' : '已就绪（仅原文）';
+  }
+  if (rl.status === 'instrumental') return '纯音乐';
+  if (rl.status === 'no_lyrics') return '已匹配但无同步歌词';
+  if (rl.status === 'unmatched') return '未命中（已拦截低置信候选）';
+  return rl.rateLimited ? '失败（网易云风控冷却）' : '失败（请求异常）';
+}
+
+function renderLyricsCard(res: StateResponse) {
+  const cacheInfo = res.sessionCache;
+  const cooldownSuffix =
+    cacheInfo && cacheInfo.rateLimitRemainingMs > 0
+      ? `，风控冷却 ${Math.ceil(cacheInfo.rateLimitRemainingMs / 1000)}s`
+      : '';
+  const cacheSummary = cacheInfo
+    ? `歌词 ${cacheInfo.lyricsCount} 条 / 未命中 ${cacheInfo.negativeCount} 条${cooldownSuffix}`
+    : '(不可用)';
+
+  const snap = res.snapshot;
+  if (!snap || !snap.track) {
+    lyricsCard.replaceChildren(
+      row('自动状态', '无播放曲目（已清屏）'),
+      row('会话缓存', cacheSummary)
+    );
+    return;
+  }
+
+  const rl = res.resolvedLyrics ?? null;
+  if (!rl) {
+    lyricsCard.replaceChildren(
+      row('自动状态', res.resolving ? '正在防抖/请求匹配与歌词...' : '等待解析'),
+      row('会话缓存', cacheSummary)
+    );
+    return;
+  }
+
+  const rows: HTMLDivElement[] = [
+    row('自动状态', formatStatusLabel(rl)),
+    row('会话缓存命中', rl.fromSessionCache ? '是（session RAM）' : '否（本次请求）'),
+  ];
+
+  if (rl.matchedSong) {
+    const diffText = rl.matchedSong.durDiffMs !== null ? `${rl.matchedSong.durDiffMs}ms` : '?';
+    rows.push(
+      row(
+        '网易云曲目',
+        `${rl.matchedSong.name} - ${rl.matchedSong.artists} (#${rl.matchedSong.id}, Δ${diffText})`
+      )
+    );
+  }
+  if (rl.versionWarning) {
+    rows.push(row('版本提示', `存在明显时长差 (${rl.versionWarning})`));
+  }
+  if (rl.qualityTier) {
+    rows.push(
+      row(
+        '质量 / 候选',
+        `${rl.qualityTier} (尝试 ${rl.alternatesTried.length} 候选, offset=${rl.offsetMs}ms)`
+      )
+    );
+  }
+  if (rl.status === 'ready') {
+    const translatedCount = rl.lines.filter((line) => line.translation !== null).length;
+    rows.push(row('歌词行数', `原文 ${rl.lines.length} / 译文 ${translatedCount}`));
+    rows.push(row('双语预览', formatPreviewLines(rl.lines)));
+  }
+  if (rl.error) {
+    rows.push(row('错误', rl.error));
+  }
+  rows.push(row('会话缓存', cacheSummary));
+  lyricsCard.replaceChildren(...rows);
+}
+
 function renderState(res: StateResponse | undefined) {
   const sig = JSON.stringify(res ?? null);
   if (sig === lastRenderedStateSig) {
@@ -42,11 +149,13 @@ function renderState(res: StateResponse | undefined) {
 
   if (!res) {
     stateCard.replaceChildren(row('错误', '未收到扩展后台响应'));
+    lyricsCard.replaceChildren(row('错误', '未收到扩展后台响应'));
     eventsOut.textContent = '暂无事件。';
     return;
   }
   if (res.error) {
     stateCard.replaceChildren(row('错误', res.error));
+    lyricsCard.replaceChildren(row('错误', res.error));
     return;
   }
 
@@ -79,6 +188,8 @@ function renderState(res: StateResponse | undefined) {
       row('播放状态', snap.isPlaying ? '播放中' : '已暂停')
     );
   }
+
+  renderLyricsCard(res);
 
   eventsOut.textContent =
     Array.isArray(res.recentEvents) && res.recentEvents.length > 0
@@ -124,17 +235,23 @@ probeBtn.addEventListener('click', async () => {
       lastProbe = res.report;
       probeOut.textContent = JSON.stringify(res.report, null, 2);
       const mr = res.report.matchResult;
+      const rl = res.report.resolvedLyrics;
       const ly = res.report.neteaseLyric;
-      if (mr?.status === 'matched' && mr.selected) {
-        const diff = mr.selected.score.durDiffMs;
-        const warn = mr.versionWarning ? `，版本提示=${mr.versionWarning}` : '';
-        statusMsg.textContent = `命中(${mr.confidence})：${mr.selected.candidate.name}，时长差 ${diff ?? '?'}ms，轮次 ${mr.queriesRun.length}，歌词 ${ly.lrcSyncedLines}/${ly.tlyricSyncedLines} 行${warn}`;
-      } else if (mr?.status === 'unmatched') {
-        statusMsg.textContent = `未命中（已拦截低置信候选，轮次 ${mr.queriesRun.length}）`;
+      if (rl?.status === 'ready' && rl.matchedSong) {
+        const diff = rl.matchedSong.durDiffMs;
+        const warn = rl.versionWarning ? `，版本提示=${rl.versionWarning}` : '';
+        statusMsg.textContent = `命中(${rl.confidence}/${rl.qualityTier})：${rl.matchedSong.name}，时长差 ${diff ?? '?'}ms，轮次 ${rl.queriesRunCount}，候选 ${rl.alternatesTried.length}，歌词 ${ly.lrcSyncedLines}/${ly.tlyricSyncedLines} 行${warn}`;
+      } else if (rl?.status === 'instrumental') {
+        statusMsg.textContent = `命中纯音乐：${rl.matchedSong?.name ?? '(未知)'}`;
+      } else if (rl?.status === 'no_lyrics') {
+        statusMsg.textContent = `已匹配但无同步歌词：${rl.matchedSong?.name ?? '(未知)'}（尝试 ${rl.alternatesTried.length} 个候选）`;
+      } else if (rl?.status === 'unmatched' || mr?.status === 'unmatched') {
+        statusMsg.textContent = `未命中（已拦截低置信候选，轮次 ${mr?.queriesRun.length ?? 0}）`;
       } else {
         const nc = res.report.neteaseSearch;
-        statusMsg.textContent = `匹配失败：http=${nc.httpStatus} code=${nc.code} msg=${nc.message ?? nc.error ?? 'unknown'}`;
+        statusMsg.textContent = `匹配失败：http=${nc.httpStatus} code=${nc.code} msg=${rl?.error ?? nc.message ?? nc.error ?? 'unknown'}`;
       }
+      void fetchState(false);
     } else {
       const msg = res?.error ?? '探针执行失败（未收到有效响应）';
       probeOut.textContent = msg;

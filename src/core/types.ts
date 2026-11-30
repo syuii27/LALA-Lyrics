@@ -184,6 +184,93 @@ export type NeteaseSearchFn = (keyword: string, limit: number) => Promise<Neteas
 
 export type NeteaseLyricFn = (songId: number) => Promise<NeteaseLyricResponse>;
 
+export interface LrcLine {
+  timeMs: number;
+  text: string;
+  translation: string | null;
+}
+
+export interface LrcMetadata {
+  ar?: string;
+  ti?: string;
+  al?: string;
+  by?: string;
+}
+
+export interface ParsedLrcTrack {
+  lines: LrcLine[];
+  offsetMs: number;
+  metadata: LrcMetadata;
+  hasSyncedLines: boolean;
+  hasTranslation: boolean;
+  isInstrumental: boolean;
+  lastTimestampMs: number | null;
+}
+
+export type LyricQualityTier =
+  | 'bilingual_coherent'
+  | 'bilingual_incoherent'
+  | 'original_coherent'
+  | 'original_incoherent'
+  | 'instrumental'
+  | 'empty';
+
+export interface LyricQualityAssessment {
+  tier: LyricQualityTier;
+  score: number;
+  isDurationCoherent: boolean;
+  usableLineCount: number;
+}
+
+export interface AlternateLyricTrace {
+  songId: number;
+  songName: string;
+  confidence: MatchConfidence;
+  durDiffMs: number | null;
+  ok: boolean;
+  httpStatus: number | null;
+  code: number | null;
+  isRateLimited: boolean;
+  qualityTier: LyricQualityTier | null;
+  lineCount: number;
+  hasTranslation: boolean;
+  error: string | null;
+}
+
+export interface MatchedSongSummary {
+  id: number;
+  name: string;
+  artists: string;
+  album: string;
+  durationMs: number;
+  durDiffMs: number | null;
+}
+
+export type ResolvedLyricsStatus =
+  | 'ready'
+  | 'instrumental'
+  | 'no_lyrics'
+  | 'unmatched'
+  | 'error';
+
+export interface ResolvedLyricsResult {
+  trackKey: string;
+  status: ResolvedLyricsStatus;
+  confidence: MatchConfidence;
+  versionWarning: VersionWarning;
+  matchedSong: MatchedSongSummary | null;
+  lines: LrcLine[];
+  offsetMs: number;
+  hasTranslation: boolean;
+  qualityTier: LyricQualityTier | null;
+  alternatesTried: AlternateLyricTrace[];
+  queriesRunCount: number;
+  resolvedAtMs: number;
+  fromSessionCache: boolean;
+  rateLimited: boolean;
+  error: string | null;
+}
+
 export interface DiagnosticProbeReport {
   probedAtIso: string;
   queryUsed: string;
@@ -224,4 +311,5 @@ export interface DiagnosticProbeReport {
     error: string | null;
   };
   matchResult: MatchResult | null;
+  resolvedLyrics: ResolvedLyricsResult | null;
 }
