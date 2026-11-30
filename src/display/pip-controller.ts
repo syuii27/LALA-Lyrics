@@ -1,4 +1,5 @@
 import type {
+  LrcLine,
   NormalizedTrack,
   PlaybackSnapshot,
   RawPlaybackPayload,
@@ -15,12 +16,6 @@ import type {
   LyricsRenderer,
   PlaybackClockAnchor,
 } from '../core/sync-engine.ts';
-import type { LrcLine } from '../core/types.ts';
-
-interface DocumentPictureInPictureApi {
-  window: Window | null;
-  requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
-}
 
 interface PageLyricsPushPayload {
   snapshot: PlaybackSnapshot | null;
@@ -28,10 +23,15 @@ interface PageLyricsPushPayload {
   resolving: boolean;
 }
 
+export interface PipSessionHandle {
+  close: () => void;
+}
+
+export interface AttachPipSessionOptions {
+  onClose?: () => void;
+}
+
 const CHANNEL = 'AM_LYRICS_COLLECTOR_V1';
-const HOST_ELEMENT_ID = 'am-lyrics-pip-launcher-host';
-const PIP_WIDTH = 460;
-const PIP_HEIGHT = 196;
 
 const PIP_STYLES = `
   * {
@@ -235,15 +235,6 @@ function formatStatusMessage(view: DisplayViewState): string {
   return '';
 }
 
-function getDocumentPiP(): DocumentPictureInPictureApi | null {
-  const api = (window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi })
-    .documentPictureInPicture;
-  if (!api || typeof api.requestWindow !== 'function') {
-    return null;
-  }
-  return api;
-}
-
 function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   const doc = pipWindow.document;
   doc.title = '双语歌词';
@@ -408,14 +399,14 @@ function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       currentWrap.classList.remove('hidden');
       nextEl.classList.remove('hidden');
 
-      prevEl.textContent = view.frame.prevLine?.text ?? '';
-      nextEl.textContent = view.frame.nextLine?.text ?? '';
+      prevEl.textContent = prevLine?.text ?? '';
+      nextEl.textContent = nextLine?.text ?? '';
 
-      if (view.frame.currentLine) {
-        currOrigEl.textContent = view.frame.currentLine.text;
+      if (currLine) {
+        currOrigEl.textContent = currLine.text;
         currOrigEl.classList.remove('is-intro');
-        if (view.frame.currentLine.translation) {
-          currTransEl.textContent = view.frame.currentLine.translation;
+        if (currLine.translation) {
+          currTransEl.textContent = currLine.translation;
           currTransEl.classList.remove('hidden');
         } else {
           currTransEl.textContent = '';
@@ -446,68 +437,16 @@ function findPreferredAudioElement(): HTMLAudioElement | null {
   );
 }
 
-export function mountPipDisplay(runtimeId: string): () => void {
-  const win = window as unknown as Record<string, unknown>;
-
-  // Remove stale launcher host if any survived an abrupt reload.
-  document.getElementById(HOST_ELEMENT_ID)?.remove();
-
-  const host = document.createElement('div');
-  host.id = HOST_ELEMENT_ID;
-  const shadow = host.attachShadow({ mode: 'open' });
-
-  const launcherStyle = document.createElement('style');
-  launcherStyle.textContent = `
-    .launcher {
-      position: fixed;
-      right: 18px;
-      bottom: 18px;
-      z-index: 2147483640;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 8px 13px;
-      border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(24, 24, 29, 0.88);
-      color: #f4f4f5;
-      font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-      backdrop-filter: blur(10px);
-      transition: background 0.15s ease, transform 0.15s ease;
-    }
-    .launcher:hover {
-      background: rgba(39, 39, 48, 0.95);
-      transform: translateY(-1px);
-    }
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #71717a;
-      flex-shrink: 0;
-    }
-    .dot.active {
-      background: #38bdf8;
-    }
-  `;
-
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'launcher';
-  button.title = '打开或关闭桌面置顶双语歌词窗口';
-
-  const dot = document.createElement('span');
-  dot.className = 'dot';
-  const label = document.createElement('span');
-  label.textContent = '双语歌词';
-  button.append(dot, label);
-  shadow.append(launcherStyle, button);
-
-  (document.documentElement || document.body).appendChild(host);
+/**
+ * Mount a decoupled, event-driven sync session onto an already-opened Document PiP window.
+ * Loaded lazily on demand; all page/audio/runtime listeners and memory are released on close.
+ */
+export function attachPipSession(
+  pipWindow: Window,
+  runtimeId: string,
+  options: AttachPipSessionOptions = {}
+): PipSessionHandle {
+  const renderer = createDocumentPipRenderer(pipWindow);
 
   let activeTrack: NormalizedTrack | null = null;
   let isPlaying = false;
@@ -520,13 +459,25 @@ export function mountPipDisplay(runtimeId: string): () => void {
   let lastLocalObservedAtMs = 0;
   const offsetMs = 0; // Pure sync offset parameter (MVP default 0, never persisted).
 
-  let pipWindow: Window | null = null;
-  let renderer: LyricsRenderer | null = null;
   let nextWakeTimerId: number | null = null;
   let cooldownRetryTimerId: number | null = null;
   let boundAudio: HTMLAudioElement | null = null;
-  let openingPip = false;
-  let disposed = false;
+  let closed = false;
+
+  function isAlive(): boolean {
+    try {
+      return !closed && !pipWindow.closed && chrome.runtime?.id === runtimeId;
+    } catch {
+      return false;
+    }
+  }
+
+  function stopSyncSchedule() {
+    if (nextWakeTimerId !== null) {
+      window.clearTimeout(nextWakeTimerId);
+      nextWakeTimerId = null;
+    }
+  }
 
   function clearCooldownRetryTimer() {
     if (cooldownRetryTimerId !== null) {
@@ -537,19 +488,13 @@ export function mountPipDisplay(runtimeId: string): () => void {
 
   function scheduleCooldownRetry(resolved: ResolvedLyricsResult | null) {
     clearCooldownRetryTimer();
-    if (
-      !pipWindow ||
-      pipWindow.closed ||
-      !resolved ||
-      resolved.status !== 'error' ||
-      typeof resolved.retryAtMs !== 'number'
-    ) {
+    if (!isAlive() || !resolved || resolved.status !== 'error' || typeof resolved.retryAtMs !== 'number') {
       return;
     }
     const delayMs = Math.max(250, resolved.retryAtMs - Date.now() + 80);
     cooldownRetryTimerId = window.setTimeout(() => {
       cooldownRetryTimerId = null;
-      if (pipWindow && !pipWindow.closed && isExtensionContextAlive()) {
+      if (isAlive()) {
         pullStateFromSw();
       }
     }, delayMs);
@@ -557,37 +502,36 @@ export function mountPipDisplay(runtimeId: string): () => void {
 
   function notifyPipVisibility(open: boolean) {
     window.postMessage({ channel: CHANNEL, type: 'PIP_VISIBILITY', open }, window.location.origin);
-    if (!isExtensionContextAlive()) return;
     try {
-      const p = chrome.runtime.sendMessage({ type: 'PIP_VISIBILITY', payload: { open } });
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {});
+      if (chrome.runtime?.id === runtimeId) {
+        const p = chrome.runtime.sendMessage({ type: 'PIP_VISIBILITY', payload: { open } });
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {});
+        }
       }
     } catch {
-      // Ignore invalidated runtime during teardown.
+      // Ignore invalidated runtime during cleanup.
     }
-  }
-
-  function isExtensionContextAlive(): boolean {
-    try {
-      return !disposed && Boolean(chrome.runtime?.id);
-    } catch {
-      return false;
-    }
-  }
-
-  function updateLauncherUi() {
-    const isOpen = Boolean(pipWindow && !pipWindow.closed);
-    dot.classList.toggle('active', isOpen);
-    label.textContent = isOpen ? '关闭歌词窗' : '双语歌词';
   }
 
   function captureOutgoingAudioTime(): number | null {
-    const audio = findPreferredAudioElement();
+    const audio = boundAudio?.isConnected ? boundAudio : findPreferredAudioElement();
     if (audio && audio.readyState > 0 && Number.isFinite(audio.currentTime)) {
       return audio.currentTime;
     }
     return null;
+  }
+
+  function switchTrack(nextTrack: NormalizedTrack | null, nextMkTimeSec: number | null) {
+    activeTrack = nextTrack;
+    musicKitTimeSec = nextMkTimeSec;
+    justSwitchedTrack = Boolean(nextTrack);
+    outgoingAudioTimeSec = nextTrack ? captureOutgoingAudioTime() : null;
+    clockAnchor = null;
+    if (!nextTrack || (resolvedLyrics && resolvedLyrics.trackKey !== nextTrack.trackKey)) {
+      resolvedLyrics = null;
+      clearCooldownRetryTimer();
+    }
   }
 
   function detachAudioListeners() {
@@ -607,7 +551,6 @@ export function mountPipDisplay(runtimeId: string): () => void {
   }
 
   function ensureAudioBound(forceRescan = false): HTMLAudioElement | null {
-    // Reuse cached <audio> element instead of scanning document.querySelectorAll('audio') on every tick.
     if (
       !forceRescan &&
       boundAudio &&
@@ -648,20 +591,9 @@ export function mountPipDisplay(runtimeId: string): () => void {
     syncAndRender(false);
   }
 
-  function stopSyncSchedule() {
-    if (nextWakeTimerId !== null) {
-      window.clearTimeout(nextWakeTimerId);
-      nextWakeTimerId = null;
-    }
-  }
-
   function syncAndRender(forceAudioRescan = false) {
-    if (!isExtensionContextAlive()) {
-      teardown();
-      return;
-    }
-    if (!renderer || !pipWindow || pipWindow.closed) {
-      stopSyncSchedule();
+    if (!isAlive()) {
+      cleanup(true);
       return;
     }
 
@@ -708,8 +640,6 @@ export function mountPipDisplay(runtimeId: string): () => void {
         })
       : null;
 
-    // Derive displayed playing state from the reconciled clock anchor so an ignored stale paused <audio>
-    // never shows a false "已暂停" badge while the new track is playing via MusicKit anchor.
     const effectivePlaying = clockAnchor ? clockAnchor.isPlaying : isPlaying;
 
     const view = buildDisplayViewState({
@@ -735,21 +665,16 @@ export function mountPipDisplay(runtimeId: string): () => void {
   }
 
   function applySwState(payload: PageLyricsPushPayload | null | undefined) {
-    if (!payload) return;
+    if (!payload || !isAlive()) return;
 
     if (!payload.snapshot) {
-      // Never let a cold-start or empty SW reply wipe an already-known live local track.
       if (lastLocalObservedAtMs > 0 && activeTrack !== null) {
         return;
       }
-      activeTrack = null;
       isPlaying = false;
-      musicKitTimeSec = null;
-      resolvedLyrics = null;
       resolving = false;
-      clockAnchor = null;
-      justSwitchedTrack = false;
-      syncAndRender();
+      switchTrack(null, null);
+      syncAndRender(false);
       return;
     }
 
@@ -759,11 +684,9 @@ export function mountPipDisplay(runtimeId: string): () => void {
     const nextKey = nextTrack?.trackKey ?? null;
 
     if (swObservedAt < lastLocalObservedAtMs) {
-      // Ignore stale SW pushes from an earlier track after a local track switch.
       if (nextKey !== prevKey) {
         return;
       }
-      // Same track: adopt asynchronously finished lyrics without rewinding local playback fields.
       if (nextKey) {
         resolvedLyrics =
           payload.resolvedLyrics && payload.resolvedLyrics.trackKey === nextKey
@@ -771,25 +694,21 @@ export function mountPipDisplay(runtimeId: string): () => void {
             : null;
         resolving = Boolean(payload.resolving);
         scheduleCooldownRetry(resolvedLyrics);
-        syncAndRender();
+        syncAndRender(false);
       }
       return;
     }
 
     lastLocalObservedAtMs = swObservedAt;
+    isPlaying = payload.snapshot.isPlaying;
 
     if (prevKey !== nextKey) {
-      justSwitchedTrack = Boolean(nextKey);
-      outgoingAudioTimeSec = nextKey ? captureOutgoingAudioTime() : null;
-      clockAnchor = null;
-    }
-
-    activeTrack = nextTrack;
-    isPlaying = payload.snapshot.isPlaying;
-    if (payload.snapshot.rawCurrentTimeSec !== null) {
-      musicKitTimeSec = payload.snapshot.rawCurrentTimeSec;
-    } else if (prevKey !== nextKey) {
-      musicKitTimeSec = null;
+      switchTrack(nextTrack, payload.snapshot.rawCurrentTimeSec);
+    } else {
+      activeTrack = nextTrack;
+      if (payload.snapshot.rawCurrentTimeSec !== null) {
+        musicKitTimeSec = payload.snapshot.rawCurrentTimeSec;
+      }
     }
 
     resolvedLyrics =
@@ -799,35 +718,35 @@ export function mountPipDisplay(runtimeId: string): () => void {
     resolving = Boolean(payload.resolving);
     scheduleCooldownRetry(resolvedLyrics);
 
-    syncAndRender();
+    syncAndRender(false);
   }
 
   function pullStateFromSw() {
-    if (disposed || !chrome.runtime?.id) return;
+    if (!isAlive()) return;
     try {
       const p = chrome.runtime.sendMessage({
         type: 'GET_PAGE_LYRICS_STATE',
-        payload: { pipOpen: Boolean(pipWindow && !pipWindow.closed) },
+        payload: { pipOpen: true },
       });
       if (p && typeof p.then === 'function') {
         p.then((res: PageLyricsPushPayload | { error?: string } | undefined) => {
-          if (disposed || !res || 'error' in res) return;
+          if (!isAlive() || !res || 'error' in res) return;
           applySwState(res as PageLyricsPushPayload);
         }).catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           if (/Extension context invalidated/i.test(msg)) {
-            teardown();
+            cleanup(true);
           }
         });
       }
     } catch {
-      teardown();
+      cleanup(true);
     }
   }
 
   function onWindowMessage(event: MessageEvent) {
-    if (!isExtensionContextAlive()) {
-      teardown();
+    if (!isAlive()) {
+      cleanup(true);
       return;
     }
     if (event.source !== window || event.origin !== window.location.origin) {
@@ -846,32 +765,16 @@ export function mountPipDisplay(runtimeId: string): () => void {
     const nextKey = snap.track?.trackKey ?? null;
 
     if (!nextKey) {
-      musicKitTimeSec = null;
-      if (activeTrack !== null || resolvedLyrics !== null) {
-        activeTrack = null;
-        resolvedLyrics = null;
-        resolving = false;
-        clockAnchor = null;
-        justSwitchedTrack = false;
-        outgoingAudioTimeSec = null;
-      }
-      syncAndRender();
+      resolving = false;
+      switchTrack(null, null);
+      syncAndRender(false);
       return;
     }
 
     if (nextKey !== prevKey) {
-      // Reset stale MusicKit time immediately when switching tracks so outgoing track time never leaks.
-      musicKitTimeSec = snap.rawCurrentTimeSec;
-      activeTrack = snap.track;
-      justSwitchedTrack = true;
-      outgoingAudioTimeSec = captureOutgoingAudioTime();
-      clockAnchor = null;
-      // Clear previous track lyrics immediately so no stale line flickers while SW resolves.
-      if (resolvedLyrics && resolvedLyrics.trackKey !== nextKey) {
-        resolvedLyrics = null;
-      }
+      switchTrack(snap.track, snap.rawCurrentTimeSec);
       resolving = resolvedLyrics === null;
-      syncAndRender();
+      syncAndRender(false);
       return;
     }
 
@@ -885,134 +788,56 @@ export function mountPipDisplay(runtimeId: string): () => void {
       clockAnchor = null;
     }
 
-    syncAndRender();
+    syncAndRender(false);
   }
 
-  function onRuntimeMessage(
-    message: { type?: string; payload?: unknown },
-    _sender: chrome.runtime.MessageSender
-  ) {
-    if (disposed) return false;
+  function onRuntimeMessage(message: { type?: string; payload?: unknown }) {
+    if (!isAlive()) return false;
     if (message?.type === 'LYRICS_STATE_PUSH' && message.payload) {
       applySwState(message.payload as PageLyricsPushPayload);
     }
     return false;
   }
 
-  async function onLauncherClick() {
-    if (!isExtensionContextAlive()) {
-      teardown();
-      return;
-    }
-    if (openingPip) {
-      return;
-    }
-    if (pipWindow && !pipWindow.closed) {
-      pipWindow.close();
-      return;
-    }
-
-    const docPip = getDocumentPiP();
-    if (!docPip) {
-      label.textContent = '不支持 PiP';
-      return;
-    }
-
-    openingPip = true;
-    try {
-      // Must be called directly inside the click handler before any unrelated await.
-      const nextPip = await docPip.requestWindow({
-        width: PIP_WIDTH,
-        height: PIP_HEIGHT,
-      });
-
-      if (!isExtensionContextAlive()) {
-        try {
-          nextPip.close();
-        } catch {
-          // Ignore close error on already-closed window.
-        }
-        return;
-      }
-
-      if (pipWindow && pipWindow !== nextPip && !pipWindow.closed) {
-        try {
-          pipWindow.close();
-        } catch {
-          // Ignore close error on superseded window.
-        }
-      }
-
-      pipWindow = nextPip;
-      renderer = createDocumentPipRenderer(nextPip);
-      updateLauncherUi();
-
-      nextPip.addEventListener(
-        'pagehide',
-        () => {
-          if (pipWindow === nextPip) {
-            stopSyncSchedule();
-            clearCooldownRetryTimer();
-            detachAudioListeners();
-            pipWindow = null;
-            renderer = null;
-            updateLauncherUi();
-            notifyPipVisibility(false);
-          }
-        },
-        { once: true }
-      );
-
-      notifyPipVisibility(true);
-      syncAndRender(true);
-      window.postMessage({ channel: CHANNEL, type: 'REQUEST_SNAPSHOT' }, window.location.origin);
-      pullStateFromSw();
-    } catch {
-      updateLauncherUi();
-    } finally {
-      openingPip = false;
-    }
+  function onPipPageHide() {
+    cleanup(false);
   }
 
-  function onHostPageHide() {
-    if (pipWindow && !pipWindow.closed) {
-      pipWindow.close();
-    }
-  }
-
-  function teardown() {
-    if (disposed) return;
-    const hadOpenPip = Boolean(pipWindow && !pipWindow.closed);
-    disposed = true;
+  function cleanup(closeWindow: boolean) {
+    if (closed) return;
+    closed = true;
     stopSyncSchedule();
     clearCooldownRetryTimer();
     detachAudioListeners();
     window.removeEventListener('message', onWindowMessage);
-    window.removeEventListener('pagehide', onHostPageHide);
+    pipWindow.removeEventListener('pagehide', onPipPageHide);
     try {
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
     } catch {
       // Ignore if extension context already invalidated.
     }
-    button.removeEventListener('click', onLauncherClick);
-    if (renderer) {
+    activeTrack = null;
+    resolvedLyrics = null;
+    clockAnchor = null;
+    notifyPipVisibility(false);
+    if (closeWindow) {
       renderer.destroy();
-      renderer = null;
     }
-    pipWindow = null;
-    if (hadOpenPip) {
-      window.postMessage({ channel: CHANNEL, type: 'PIP_VISIBILITY', open: false }, window.location.origin);
-    }
-    host.remove();
-    if (win.__amLyricsDisplayRuntimeId === runtimeId) {
-      delete win.__amLyricsDisplayRuntimeId;
-    }
+    options.onClose?.();
   }
 
-  button.addEventListener('click', onLauncherClick);
   window.addEventListener('message', onWindowMessage);
-  window.addEventListener('pagehide', onHostPageHide);
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
+  pipWindow.addEventListener('pagehide', onPipPageHide, { once: true });
 
-  return teardown;
+  notifyPipVisibility(true);
+  syncAndRender(true);
+  window.postMessage({ channel: CHANNEL, type: 'REQUEST_SNAPSHOT' }, window.location.origin);
+  pullStateFromSw();
+
+  return {
+    close() {
+      cleanup(true);
+    },
+  };
 }

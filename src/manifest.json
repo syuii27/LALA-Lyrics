@@ -27,16 +27,7 @@
         "https://music.apple.com/*"
       ],
       "js": [
-        "collector/bridge.js"
-      ],
-      "world": "ISOLATED",
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://music.apple.com/*"
-      ],
-      "js": [
+        "collector/bridge.js",
         "display/loader.js"
       ],
       "world": "ISOLATED",

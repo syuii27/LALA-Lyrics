@@ -11,9 +11,8 @@ import {
   DEFAULT_DEBOUNCE_MS,
   DEFAULT_MAX_LYRICS_CACHE_ENTRIES,
   getLyricsCacheEntry,
-  hydrateLyricsCache,
   resolveTrackLyricsDetailed,
-  serializeLyricsCache,
+  setLyricsCacheEntry,
 } from '../core/lyrics-resolver.ts';
 import {
   createItunesLookupClient,
@@ -35,12 +34,11 @@ interface EventLogEntry {
 
 const STORAGE_KEY_SNAPSHOTS = 'snapshotsByTab';
 const STORAGE_KEY_PIP_TABS = 'pipOpenTabIds';
-const STORAGE_KEY_EVENTS = 'recentEvents';
 const STORAGE_KEY_NEG_CACHE = 'negativeCache';
-const STORAGE_KEY_LYRICS_CACHE = 'lyricsCache';
-const STORAGE_KEY_ACTIVE_RESOLVED = 'activeResolved';
+const STORAGE_KEY_LC_KEYS = 'lcKeys';
 const STORAGE_KEY_COOLDOWN = 'rateLimitUntilMs';
 const STORAGE_KEY_COOLDOWN_KIND = 'cooldownIsRateLimit';
+const LC_KEY_PREFIX = 'lc:';
 
 const MAX_EVENT_LOG = 15;
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
@@ -56,19 +54,21 @@ let snapshotsByTab: Record<string, PlaybackSnapshot> = {};
 const pipOpenTabIds = new Set<number>();
 let recentEvents: EventLogEntry[] = [];
 const negativeCache = new Map<string, NegativeCacheEntry>();
-let lyricsCache = new Map<string, ResolvedLyricsResult>();
+const lyricsCache = new Map<string, ResolvedLyricsResult>();
 let rateLimitUntilMs = 0;
 let cooldownIsRateLimit = true;
 
 let hydrationPromise: Promise<void> | null = null;
 let persistQueue: Promise<void> = Promise.resolve();
 let dirtyPlayback = false;
-let dirtyLyrics = false;
+let dirtyLyricsMeta = false;
+const dirtyLyricsPut = new Set<string>();
+const dirtyLyricsRemove = new Set<string>();
 let broadcastTriggeredInTick = false;
 
-function enqueuePersist(opts: { playback?: boolean; lyrics?: boolean } = {}): Promise<void> {
+function enqueuePersist(opts: { playback?: boolean; lyricsMeta?: boolean } = {}): Promise<void> {
   if (opts.playback) dirtyPlayback = true;
-  if (opts.lyrics) dirtyLyrics = true;
+  if (opts.lyricsMeta) dirtyLyricsMeta = true;
 
   persistQueue = persistQueue
     .then(async () => {
@@ -77,28 +77,57 @@ function enqueuePersist(opts: { playback?: boolean; lyrics?: boolean } = {}): Pr
         dirtyPlayback = false;
         payload[STORAGE_KEY_SNAPSHOTS] = snapshotsByTab;
         payload[STORAGE_KEY_PIP_TABS] = [...pipOpenTabIds];
-        payload[STORAGE_KEY_EVENTS] = recentEvents;
       }
-      if (dirtyLyrics) {
-        dirtyLyrics = false;
-        const activeResolved = coordinator.getCurrentResolved();
+      if (dirtyLyricsMeta) {
+        dirtyLyricsMeta = false;
         payload[STORAGE_KEY_NEG_CACHE] = Object.fromEntries(negativeCache.entries());
-        payload[STORAGE_KEY_LYRICS_CACHE] = serializeLyricsCache(lyricsCache);
-        // Never persist transient/cooldown error states across SW restarts.
-        payload[STORAGE_KEY_ACTIVE_RESOLVED] =
-          activeResolved && activeResolved.status !== 'error' ? activeResolved : null;
+        payload[STORAGE_KEY_LC_KEYS] = [...lyricsCache.keys()];
         payload[STORAGE_KEY_COOLDOWN] = rateLimitUntilMs;
         payload[STORAGE_KEY_COOLDOWN_KIND] = cooldownIsRateLimit;
       }
+      if (dirtyLyricsPut.size > 0) {
+        for (const trackKey of dirtyLyricsPut) {
+          const entry = lyricsCache.get(trackKey);
+          if (entry) {
+            payload[LC_KEY_PREFIX + trackKey] = entry;
+          }
+        }
+        dirtyLyricsPut.clear();
+      }
+      const keysToRemove: string[] = [];
+      if (dirtyLyricsRemove.size > 0) {
+        for (const trackKey of dirtyLyricsRemove) {
+          if (!lyricsCache.has(trackKey)) {
+            keysToRemove.push(LC_KEY_PREFIX + trackKey);
+          }
+        }
+        dirtyLyricsRemove.clear();
+      }
       if (Object.keys(payload).length > 0) {
-        // RAM-only browser session storage: zero disk persistence, survives MV3 SW idle restarts.
+        // RAM-only browser session storage: zero disk persistence, per-entry keys avoid full-cache rewrites.
         await chrome.storage.session.set(payload);
+      }
+      if (keysToRemove.length > 0) {
+        await chrome.storage.session.remove(keysToRemove);
       }
     })
     .catch(() => {
       // Keep running with in-memory state if session storage write fails.
     });
   return persistQueue;
+}
+
+function recordLyricsCacheDelta(prevKeys: Set<string>, touchedTrackKey: string): void {
+  if (lyricsCache.has(touchedTrackKey)) {
+    dirtyLyricsPut.add(touchedTrackKey);
+    dirtyLyricsRemove.delete(touchedTrackKey);
+  }
+  for (const prevKey of prevKeys) {
+    if (!lyricsCache.has(prevKey)) {
+      dirtyLyricsRemove.add(prevKey);
+      dirtyLyricsPut.delete(prevKey);
+    }
+  }
 }
 
 function recordResolutionCooldown(resolved: ResolvedLyricsResult): void {
@@ -114,18 +143,14 @@ function recordResolutionCooldown(resolved: ResolvedLyricsResult): void {
 const coordinator = createTrackResolutionCoordinator({
   debounceMs: DEFAULT_DEBOUNCE_MS,
   getCachedResult(trackKey) {
-    const hit = getLyricsCacheEntry(lyricsCache, trackKey);
-    if (hit) {
-      void enqueuePersist({ lyrics: true });
-    }
-    return hit;
+    // Refresh in-memory LRU order on read without rewriting session storage.
+    return getLyricsCacheEntry(lyricsCache, trackKey);
   },
   isInNegativeCache(trackKey) {
     const entry = negativeCache.get(trackKey);
     if (!entry) return false;
     if (Date.now() - entry.cachedAtMs >= NEGATIVE_CACHE_TTL_MS) {
       negativeCache.delete(trackKey);
-      void enqueuePersist({ lyrics: true });
       return false;
     }
     return true;
@@ -135,6 +160,7 @@ const coordinator = createTrackResolutionCoordinator({
     isRateLimit: cooldownIsRateLimit,
   }),
   async resolveTrack(track) {
+    const prevKeys = new Set(lyricsCache.keys());
     const { resolved } = await resolveTrackLyricsDetailed(track, {
       itunesLookup,
       neteaseSearch,
@@ -144,13 +170,13 @@ const coordinator = createTrackResolutionCoordinator({
       negativeCache,
       negativeCacheTtlMs: NEGATIVE_CACHE_TTL_MS,
     });
+    recordLyricsCacheDelta(prevKeys, track.trackKey);
     recordResolutionCooldown(resolved);
-    await enqueuePersist({ lyrics: true });
+    await enqueuePersist({ lyricsMeta: true });
     return resolved;
   },
   onStateChange() {
     broadcastTriggeredInTick = true;
-    void enqueuePersist({ lyrics: true });
     void broadcastLyricsState();
   },
 });
@@ -216,15 +242,23 @@ function buildTabLyricsPayload(tabId: number) {
   };
 }
 
+async function queryAppleMusicTabIds(): Promise<number[]> {
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' });
+    return tabs
+      .map((tab) => tab.id)
+      .filter((id): id is number => typeof id === 'number');
+  } catch {
+    return [];
+  }
+}
+
 async function broadcastLyricsState(): Promise<void> {
   if (pipOpenTabIds.size === 0) {
     return;
   }
   try {
-    const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' });
-    const tabIds = tabs
-      .map((tab) => tab.id)
-      .filter((id): id is number => typeof id === 'number');
+    const tabIds = await queryAppleMusicTabIds();
     if (pruneStaleTabSnapshots(new Set(tabIds))) {
       void enqueuePersist({ playback: true });
     }
@@ -251,10 +285,8 @@ function ensureHydrated(): Promise<void> {
         const data = await chrome.storage.session.get([
           STORAGE_KEY_SNAPSHOTS,
           STORAGE_KEY_PIP_TABS,
-          STORAGE_KEY_EVENTS,
           STORAGE_KEY_NEG_CACHE,
-          STORAGE_KEY_LYRICS_CACHE,
-          STORAGE_KEY_ACTIVE_RESOLVED,
+          STORAGE_KEY_LC_KEYS,
           STORAGE_KEY_COOLDOWN,
           STORAGE_KEY_COOLDOWN_KIND,
         ]);
@@ -268,9 +300,6 @@ function ensureHydrated(): Promise<void> {
             }
           }
         }
-        if (Array.isArray(data[STORAGE_KEY_EVENTS])) {
-          recentEvents = data[STORAGE_KEY_EVENTS] as EventLogEntry[];
-        }
         if (data[STORAGE_KEY_NEG_CACHE] && typeof data[STORAGE_KEY_NEG_CACHE] === 'object') {
           for (const [k, v] of Object.entries(
             data[STORAGE_KEY_NEG_CACHE] as Record<string, NegativeCacheEntry>
@@ -280,21 +309,31 @@ function ensureHydrated(): Promise<void> {
             }
           }
         }
-        lyricsCache = hydrateLyricsCache(data[STORAGE_KEY_LYRICS_CACHE], MAX_LYRICS_CACHE);
+        if (Array.isArray(data[STORAGE_KEY_LC_KEYS])) {
+          const trackKeys = (data[STORAGE_KEY_LC_KEYS] as unknown[]).filter(
+            (k): k is string => typeof k === 'string' && k.length > 0
+          );
+          if (trackKeys.length > 0) {
+            const storageKeys = trackKeys.map((k) => LC_KEY_PREFIX + k);
+            const entries = await chrome.storage.session.get(storageKeys);
+            for (const trackKey of trackKeys) {
+              const item = entries[LC_KEY_PREFIX + trackKey] as ResolvedLyricsResult | undefined;
+              if (
+                item &&
+                typeof item === 'object' &&
+                item.trackKey === trackKey &&
+                Array.isArray(item.lines)
+              ) {
+                setLyricsCacheEntry(lyricsCache, item, MAX_LYRICS_CACHE);
+              }
+            }
+          }
+        }
         if (typeof data[STORAGE_KEY_COOLDOWN] === 'number') {
           rateLimitUntilMs = data[STORAGE_KEY_COOLDOWN] as number;
         }
         if (typeof data[STORAGE_KEY_COOLDOWN_KIND] === 'boolean') {
           cooldownIsRateLimit = data[STORAGE_KEY_COOLDOWN_KIND] as boolean;
-        }
-        const savedResolved = data[STORAGE_KEY_ACTIVE_RESOLVED] as ResolvedLyricsResult | null;
-        if (
-          savedResolved &&
-          typeof savedResolved === 'object' &&
-          typeof savedResolved.trackKey === 'string' &&
-          Array.isArray(savedResolved.lines)
-        ) {
-          coordinator.setHydratedResolved(savedResolved);
         }
       } catch {
         // Keep in-memory defaults if session storage is unavailable.
@@ -390,16 +429,11 @@ async function ensureTabConnected(tabId: number): Promise<boolean> {
     await chrome.tabs.sendMessage(tabId, { type: 'REQUEST_SNAPSHOT' });
     return true;
   } catch {
-    // Re-inject ISOLATED bridge & display loader before MAIN world collector so nothing is missed.
+    // Re-inject ISOLATED bridge & display loader together before MAIN world collector.
     try {
       await chrome.scripting.executeScript({
         target: { tabId },
-        files: ['collector/bridge.js'],
-        world: 'ISOLATED',
-      });
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['display/loader.js'],
+        files: ['collector/bridge.js', 'display/loader.js'],
         world: 'ISOLATED',
       });
       await chrome.scripting.executeScript({
@@ -416,16 +450,9 @@ async function ensureTabConnected(tabId: number): Promise<boolean> {
 }
 
 async function requestFreshSnapshotFromAppleMusicTabs(): Promise<number> {
-  try {
-    const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' });
-    const tabIds = tabs
-      .map((tab) => tab.id)
-      .filter((id): id is number => typeof id === 'number');
-    await Promise.all(tabIds.map((id) => ensureTabConnected(id)));
-    return tabIds.length;
-  } catch {
-    return 0;
-  }
+  const tabIds = await queryAppleMusicTabIds();
+  await Promise.all(tabIds.map((id) => ensureTabConnected(id)));
+  return tabIds.length;
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -473,6 +500,7 @@ async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbe
     );
   }
 
+  const prevKeys = new Set(lyricsCache.keys());
   const { resolved, matchResult } = await resolveTrackLyricsDetailed(track, {
     itunesLookup,
     neteaseSearch,
@@ -484,6 +512,7 @@ async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbe
     bypassCache,
   });
 
+  recordLyricsCacheDelta(prevKeys, track.trackKey);
   recordResolutionCooldown(resolved);
   const current = coordinator.getCurrentResolved();
   const keepExistingReady =
@@ -494,7 +523,7 @@ async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbe
   if (!keepExistingReady) {
     coordinator.setExternalResolved(resolved);
   }
-  await enqueuePersist({ lyrics: true });
+  await enqueuePersist({ lyricsMeta: true });
 
   const jp = matchResult?.enrichedVariants[0] ?? null;
   const queriesRun = matchResult?.queriesRun ?? [];
@@ -632,10 +661,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
     const pipIsOpen = Boolean((message.payload as { pipOpen?: boolean } | undefined)?.pipOpen);
     (async () => {
       await ensureHydrated();
-      const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' }).catch(() => []);
-      const liveIds = new Set(
-        tabs.map((tab) => tab.id).filter((id): id is number => typeof id === 'number')
-      );
+      const liveIds = new Set(await queryAppleMusicTabIds());
       liveIds.add(senderTabId);
       let playbackDirty = pruneStaleTabSnapshots(liveIds);
       if (pipIsOpen && !pipOpenTabIds.has(senderTabId)) {
@@ -665,15 +691,12 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
     }
     (async () => {
       await ensureHydrated();
-      const liveTabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' }).catch(() => []);
-      const liveIds = new Set(
-        liveTabs.map((tab) => tab.id).filter((id): id is number => typeof id === 'number')
-      );
-      if (pruneStaleTabSnapshots(liveIds)) {
+      const liveTabIds = await queryAppleMusicTabIds();
+      if (pruneStaleTabSnapshots(new Set(liveTabIds))) {
         void enqueuePersist({ playback: true });
       }
       let active = selectActiveSnapshot();
-      let appleMusicTabs = liveTabs.length;
+      let appleMusicTabs = liveTabIds.length;
       if (message.payload === 'refresh' || active === null) {
         appleMusicTabs = await requestFreshSnapshotFromAppleMusicTabs();
         if (appleMusicTabs > 0) {
