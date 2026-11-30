@@ -399,9 +399,74 @@ test('createTrackResolutionCoordinator debounces rapid skips, deduplicates in-fl
   assert.equal(coordinator.getCurrentResolved()?.status, 'error');
   assert.equal(coordinator.getCurrentResolved()?.rateLimited, true);
 
-  // 8. Playback cleared (null) immediately clears state and cancels any pending timer
+  // Playback cleared (null) immediately clears state and cancels any pending timer
   coordinator.onActiveTrack(null);
   assert.equal(coordinator.getCurrentResolved(), null);
   assert.equal(emitted[emitted.length - 1], null);
   coordinator.dispose();
+});
+
+test('resolveTrackLyrics aborts lyric requests when search hit rate-limit or lyric endpoint fails/times out', async () => {
+  // Round 1 returns version_warning (no strong early exit); Round 2 hits HTTP 429 -> 0 lyric calls allowed
+  let searchRound = 0;
+  let lyricCalls = 0;
+  const rateLimitedSearch: NeteaseSearchFn = async () => {
+    searchRound += 1;
+    if (searchRound === 1) {
+      return {
+        ok: true,
+        httpStatus: 200,
+        code: 200,
+        message: null,
+        isRateLimited: false,
+        songs: [makeCandidate({ id: 701, durationMs: 210_000 })], // version_warning (+10s)
+        error: null,
+      };
+    }
+    return {
+      ok: false,
+      httpStatus: 429,
+      code: null,
+      message: null,
+      isRateLimited: true,
+      songs: [],
+      error: 'HTTP 429',
+    };
+  };
+
+  const resSearchRl = await resolveTrackLyrics(makeTrack({ trackKey: 'catalog:srl' }), {
+    neteaseSearch: rateLimitedSearch,
+    neteaseLyric: async () => {
+      lyricCalls += 1;
+      return makeLyricRes({ lrc: BILINGUAL_LRC, tlyric: BILINGUAL_TLYRIC });
+    },
+  });
+  assert.equal(resSearchRl.status, 'error');
+  assert.equal(resSearchRl.rateLimited, true);
+  assert.equal(lyricCalls, 0);
+
+  // Alt #1 lyric timeout/unreachable aborts immediately without probing Alt #2 or Alt #3
+  const probedIds: number[] = [];
+  const resLyricTimeout = await resolveTrackLyrics(makeTrack({ trackKey: 'catalog:lto' }), {
+    neteaseSearch: async () => ({
+      ok: true,
+      httpStatus: 200,
+      code: 200,
+      message: null,
+      isRateLimited: false,
+      songs: [
+        makeCandidate({ id: 801, durationMs: 200_000 }),
+        makeCandidate({ id: 802, durationMs: 200_100 }),
+        makeCandidate({ id: 803, durationMs: 200_200 }),
+      ],
+      error: null,
+    }),
+    neteaseLyric: async (songId) => {
+      probedIds.push(songId);
+      return makeLyricRes({ ok: false, httpStatus: null, error: 'timeout' });
+    },
+  });
+  assert.equal(resLyricTimeout.status, 'error');
+  assert.equal(resLyricTimeout.rateLimited, false);
+  assert.deepEqual(probedIds, [801]);
 });

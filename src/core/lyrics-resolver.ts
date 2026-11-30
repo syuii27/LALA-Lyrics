@@ -233,9 +233,16 @@ export async function resolveTrackLyricsDetailed(
   let best: CandidateLyricEvaluation | null = null;
   let hadLyricError = false;
   let rateLimited = matchResult.rateLimited;
-  let lastError: string | null = null;
+  let lastError: string | null = matchResult.error;
 
   for (const alt of alternates) {
+    // Never issue lyric requests if the search phase already hit rate limiting.
+    if (rateLimited) {
+      hadLyricError = true;
+      lastError = lastError ?? 'NetEase rate limited during search';
+      break;
+    }
+
     let lyricRes;
     try {
       lyricRes = await deps.neteaseLyric(alt.candidate.id);
@@ -257,7 +264,8 @@ export async function resolveTrackLyricsDetailed(
         hasTranslation: false,
         error: msg,
       });
-      continue;
+      // Abort remaining alternates immediately on network unreachable / timeout errors.
+      break;
     }
 
     if (lyricRes.isRateLimited) {
@@ -300,7 +308,8 @@ export async function resolveTrackLyricsDetailed(
         hasTranslation: false,
         error: lastError,
       });
-      continue;
+      // Abort remaining alternates immediately on HTTP/timeout/unreachable failures.
+      break;
     }
 
     const parsed = parseLrcTrack(lyricRes.lrc, lyricRes.tlyric, {
@@ -409,11 +418,17 @@ export async function resolveTrackLyrics(
   return resolved;
 }
 
+export interface CooldownState {
+  untilMs: number;
+  isRateLimit: boolean;
+}
+
 export interface TrackResolutionCoordinatorDeps {
   resolveTrack: (track: NormalizedTrack) => Promise<ResolvedLyricsResult>;
   getCachedResult?: (trackKey: string) => ResolvedLyricsResult | null;
   isInNegativeCache?: (trackKey: string) => boolean;
   getRateLimitUntilMs?: () => number;
+  getCooldownState?: () => CooldownState;
   debounceMs?: number;
   nowMs?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -485,7 +500,11 @@ export function createTrackResolutionCoordinator(
     };
   }
 
-  function makeCooldownError(trackKey: string, remainingMs: number): ResolvedLyricsResult {
+  function makeCooldownError(
+    trackKey: string,
+    remainingMs: number,
+    isRateLimit: boolean
+  ): ResolvedLyricsResult {
     const waitSec = Math.max(1, Math.ceil(remainingMs / 1000));
     return {
       trackKey,
@@ -501,8 +520,10 @@ export function createTrackResolutionCoordinator(
       queriesRunCount: 0,
       resolvedAtMs: nowMs(),
       fromSessionCache: false,
-      rateLimited: true,
-      error: `NetEase rate limit cooldown (${waitSec}s remaining)`,
+      rateLimited: isRateLimit,
+      error: isRateLimit
+        ? `NetEase rate limit cooldown (${waitSec}s remaining)`
+        : `NetEase unavailable cooldown (${waitSec}s remaining)`,
     };
   }
 
@@ -620,10 +641,12 @@ export function createTrackResolutionCoordinator(
         return;
       }
 
-      const cooldownUntil = deps.getRateLimitUntilMs?.() ?? 0;
-      const remaining = cooldownUntil - nowMs();
+      const cooldown = deps.getCooldownState
+        ? deps.getCooldownState()
+        : { untilMs: deps.getRateLimitUntilMs?.() ?? 0, isRateLimit: true };
+      const remaining = cooldown.untilMs - nowMs();
       if (remaining > 0) {
-        emit(makeCooldownError(key, remaining));
+        emit(makeCooldownError(key, remaining, cooldown.isRateLimit));
         return;
       }
 

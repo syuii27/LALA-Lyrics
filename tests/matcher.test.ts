@@ -557,4 +557,27 @@ test('negative cache enforces TTL and max size, and rate-limit / partial-failure
   assert.equal(errRes.rateLimited, true);
   assert.equal(round, 2);
   assert.equal(errCache.size, 0);
+
+  // Round 1 timeout/unreachable error must abort immediately without running Rounds 2-4
+  let timeoutRounds = 0;
+  const timeoutSearch: NeteaseSearchFn = async () => {
+    timeoutRounds += 1;
+    return {
+      ok: false,
+      httpStatus: null,
+      code: null,
+      message: null,
+      isRateLimited: false,
+      songs: [],
+      error: 'The operation was aborted due to timeout',
+    };
+  };
+  const timeoutRes = await matchTrack(
+    makeTrack({ trackKey: 'catalog:timeout1', catalogId: null, title: 'Timeout Song', artist: 'Artist X' }),
+    { neteaseSearch: timeoutSearch, negativeCache: errCache }
+  );
+  assert.equal(timeoutRes.status, 'error');
+  assert.equal(timeoutRes.rateLimited, false);
+  assert.equal(timeoutRounds, 1);
+  assert.equal(errCache.size, 0);
 });

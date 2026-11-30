@@ -429,8 +429,8 @@ export async function matchTrack(
 
   for (const q of plannedQueries) {
     await executeQuery(q.reason, q.keyword, q.limit);
-    if (rateLimited) {
-      // Stop immediately on any rate-limit response (-460, 405, HTTP 429).
+    if (rateLimited || hadTransientError) {
+      // Stop immediately on rate-limit (-460, 405, HTTP 429) or unreachable/timeout errors.
       break;
     }
     const interim = rankCandidates([...candidateMap.values()], track, enrichedVariants);

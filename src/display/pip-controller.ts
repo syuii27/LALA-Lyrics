@@ -448,14 +448,25 @@ export function mountPipDisplay(runtimeId: string): () => void {
   let clockAnchor: PlaybackClockAnchor | null = null;
   let justSwitchedTrack = false;
   let trackSwitchedAtPerfMs = 0;
+  let lastLocalObservedAtMs = 0;
   const offsetMs = 0; // Pure sync offset parameter (MVP default 0, never persisted).
 
   let pipWindow: Window | null = null;
+  let loopWindow: Window | null = null;
   let renderer: LyricsRenderer | null = null;
   let pipRafId: number | null = null;
   let pipBackupIntervalId: number | null = null;
   let boundAudio: HTMLAudioElement | null = null;
+  let openingPip = false;
   let disposed = false;
+
+  function isExtensionContextAlive(): boolean {
+    try {
+      return !disposed && Boolean(chrome.runtime?.id);
+    } catch {
+      return false;
+    }
+  }
 
   function updateLauncherUi() {
     const isOpen = Boolean(pipWindow && !pipWindow.closed);
@@ -493,16 +504,28 @@ export function mountPipDisplay(runtimeId: string): () => void {
   }
 
   function onAudioSeeked() {
+    if (!isExtensionContextAlive()) {
+      teardown();
+      return;
+    }
     justSwitchedTrack = false;
     clockAnchor = null;
     syncAndRender();
   }
 
   function onAudioEvent() {
+    if (!isExtensionContextAlive()) {
+      teardown();
+      return;
+    }
     syncAndRender();
   }
 
   function syncAndRender() {
+    if (!isExtensionContextAlive()) {
+      teardown();
+      return;
+    }
     if (!renderer || !pipWindow || pipWindow.closed) {
       return;
     }
@@ -553,22 +576,23 @@ export function mountPipDisplay(runtimeId: string): () => void {
   }
 
   function stopPipLoop() {
-    if (pipWindow) {
+    if (loopWindow) {
       if (pipRafId !== null) {
         try {
-          pipWindow.cancelAnimationFrame(pipRafId);
+          loopWindow.cancelAnimationFrame(pipRafId);
         } catch {
           // Ignore if PiP window already closed.
         }
       }
       if (pipBackupIntervalId !== null) {
         try {
-          pipWindow.clearInterval(pipBackupIntervalId);
+          loopWindow.clearInterval(pipBackupIntervalId);
         } catch {
           // Ignore if PiP window already closed.
         }
       }
     }
+    loopWindow = null;
     pipRafId = null;
     pipBackupIntervalId = null;
   }
@@ -576,21 +600,33 @@ export function mountPipDisplay(runtimeId: string): () => void {
   function startPipLoop() {
     stopPipLoop();
     if (!pipWindow || pipWindow.closed) return;
+    const targetWin = pipWindow;
+    loopWindow = targetWin;
 
     const tick = () => {
-      if (disposed || !pipWindow || pipWindow.closed) {
-        stopPipLoop();
+      if (!isExtensionContextAlive()) {
+        teardown();
+        return;
+      }
+      if (pipWindow !== targetWin || targetWin.closed) {
+        if (loopWindow === targetWin) stopPipLoop();
         return;
       }
       syncAndRender();
-      pipRafId = pipWindow.requestAnimationFrame(tick);
+      if (pipWindow === targetWin && !targetWin.closed && isExtensionContextAlive()) {
+        pipRafId = targetWin.requestAnimationFrame(tick);
+      }
     };
 
-    pipRafId = pipWindow.requestAnimationFrame(tick);
+    pipRafId = targetWin.requestAnimationFrame(tick);
     // Keep line switches timely even if rAF slows while another desktop app is focused.
-    pipBackupIntervalId = pipWindow.setInterval(() => {
-      if (disposed || !pipWindow || pipWindow.closed) {
-        stopPipLoop();
+    pipBackupIntervalId = targetWin.setInterval(() => {
+      if (!isExtensionContextAlive()) {
+        teardown();
+        return;
+      }
+      if (pipWindow !== targetWin || targetWin.closed) {
+        if (loopWindow === targetWin) stopPipLoop();
         return;
       }
       syncAndRender();
@@ -600,9 +636,45 @@ export function mountPipDisplay(runtimeId: string): () => void {
   function applySwState(payload: PageLyricsPushPayload | null | undefined) {
     if (!payload) return;
 
-    const nextTrack = payload.snapshot?.track ?? null;
+    if (!payload.snapshot) {
+      // Never let a cold-start or empty SW reply wipe an already-known live local track.
+      if (lastLocalObservedAtMs > 0 && activeTrack !== null) {
+        return;
+      }
+      activeTrack = null;
+      isPlaying = false;
+      musicKitTimeSec = null;
+      resolvedLyrics = null;
+      resolving = false;
+      clockAnchor = null;
+      justSwitchedTrack = false;
+      syncAndRender();
+      return;
+    }
+
+    const swObservedAt = payload.snapshot.observedAtMs;
+    const nextTrack = payload.snapshot.track ?? null;
     const prevKey = activeTrack?.trackKey ?? null;
     const nextKey = nextTrack?.trackKey ?? null;
+
+    if (swObservedAt < lastLocalObservedAtMs) {
+      // Ignore stale SW pushes from an earlier track after a local track switch.
+      if (nextKey !== prevKey) {
+        return;
+      }
+      // Same track: adopt asynchronously finished lyrics without rewinding local playback fields.
+      if (nextKey) {
+        resolvedLyrics =
+          payload.resolvedLyrics && payload.resolvedLyrics.trackKey === nextKey
+            ? payload.resolvedLyrics
+            : null;
+        resolving = Boolean(payload.resolving);
+        syncAndRender();
+      }
+      return;
+    }
+
+    lastLocalObservedAtMs = swObservedAt;
 
     if (prevKey !== nextKey) {
       justSwitchedTrack = Boolean(nextKey);
@@ -611,13 +683,10 @@ export function mountPipDisplay(runtimeId: string): () => void {
     }
 
     activeTrack = nextTrack;
-    if (payload.snapshot) {
-      isPlaying = payload.snapshot.isPlaying;
-      if (payload.snapshot.rawCurrentTimeSec !== null) {
-        musicKitTimeSec = payload.snapshot.rawCurrentTimeSec;
-      }
-    } else {
-      isPlaying = false;
+    isPlaying = payload.snapshot.isPlaying;
+    if (payload.snapshot.rawCurrentTimeSec !== null) {
+      musicKitTimeSec = payload.snapshot.rawCurrentTimeSec;
+    } else if (prevKey !== nextKey) {
       musicKitTimeSec = null;
     }
 
@@ -651,6 +720,10 @@ export function mountPipDisplay(runtimeId: string): () => void {
   }
 
   function onWindowMessage(event: MessageEvent) {
+    if (!isExtensionContextAlive()) {
+      teardown();
+      return;
+    }
     if (event.source !== window || event.origin !== window.location.origin) {
       return;
     }
@@ -660,6 +733,7 @@ export function mountPipDisplay(runtimeId: string): () => void {
     }
 
     const snap = normalizePlaybackPayload(data.payload);
+    lastLocalObservedAtMs = Math.max(lastLocalObservedAtMs, snap.observedAtMs);
     if (snap.rawCurrentTimeSec !== null) {
       musicKitTimeSec = snap.rawCurrentTimeSec;
     }
@@ -715,6 +789,13 @@ export function mountPipDisplay(runtimeId: string): () => void {
   }
 
   async function onLauncherClick() {
+    if (!isExtensionContextAlive()) {
+      teardown();
+      return;
+    }
+    if (openingPip) {
+      return;
+    }
     if (pipWindow && !pipWindow.closed) {
       pipWindow.close();
       return;
@@ -726,12 +807,30 @@ export function mountPipDisplay(runtimeId: string): () => void {
       return;
     }
 
+    openingPip = true;
     try {
       // Must be called directly inside the click handler before any unrelated await.
       const nextPip = await docPip.requestWindow({
         width: PIP_WIDTH,
         height: PIP_HEIGHT,
       });
+
+      if (!isExtensionContextAlive()) {
+        try {
+          nextPip.close();
+        } catch {
+          // Ignore close error on already-closed window.
+        }
+        return;
+      }
+
+      if (pipWindow && pipWindow !== nextPip && !pipWindow.closed) {
+        try {
+          pipWindow.close();
+        } catch {
+          // Ignore close error on superseded window.
+        }
+      }
 
       pipWindow = nextPip;
       renderer = createDocumentPipRenderer(nextPip);
@@ -740,12 +839,12 @@ export function mountPipDisplay(runtimeId: string): () => void {
       nextPip.addEventListener(
         'pagehide',
         () => {
-          stopPipLoop();
           if (pipWindow === nextPip) {
+            stopPipLoop();
             pipWindow = null;
             renderer = null;
+            updateLauncherUi();
           }
-          updateLauncherUi();
         },
         { once: true }
       );
@@ -756,6 +855,8 @@ export function mountPipDisplay(runtimeId: string): () => void {
       pullStateFromSw();
     } catch {
       updateLauncherUi();
+    } finally {
+      openingPip = false;
     }
   }
 
