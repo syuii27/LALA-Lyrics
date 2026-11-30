@@ -19,7 +19,7 @@
 ### D-002：主歌词源定为网易云，自动翻译延后扩展
 
 - 日期：2026-11-30
-- 状态：生效
+- 状态：部分替代（原本地 LRC 兜底范围已由 D-005 收窄为无状态纯自动）
 - 决定：最小版本主歌词源定为网易云音乐（同步原文与简体中文译文），架构保留后续扩展其他源的能力；自动翻译（机翻或大模型翻译）不进最小版本，具体兜底与边界见 REQUIREMENTS.md。
 - 理由与依据：重启本项目的核心痛点是现有工具对冷门曲目匹配差导致无法显示，而网易云已有歌词与翻译能满足绝大部分场景；首阶段集中把匹配、缓存与同步做稳，比引入自动翻译链路更直接有效。
 - 被放弃的备选及影响：放弃在最小版本内置本地机翻或云端翻译接口，减少外部依赖与质量调优负担；代价是网易云缺少译文的曲目在首阶段只能看原文或靠本地 LRC 补充。
@@ -48,4 +48,38 @@
   - 放弃 Node 服务加 WebView2 壳：WebView2 宿主仍需 C# 或 C++，并非纯 TypeScript 单栈。
   - 放弃纯 Windows SMTC 桌面端：SMTC 缺少 Apple Music catalogId 且网页版时间轴精度受限。
   - 放弃新建独立 PLAN.md：避免与 REQUIREMENTS.md、PROGRESS.md 职责重叠并在编码完成后过期。
-- 未决风险与退路：Edge 扩展 service worker 侧直连网易云 /api/cloudsearch/pc 尚未实测（Node 侧已验证可用），列为 Step 1 首个验证项；若扩展侧受限，因匹配核心为纯 TypeScript 模块，可平移至本地 Node 进程而不重写算法。
+- 未决风险与退路：Edge 扩展 service worker 侧直连网易云 /api/cloudsearch/pc 尚未实测（Node 侧已验证可用），列为 Step 1 首个验证项；若扩展侧受限，因匹配核心为纯 TypeScript 模块，可平移至本地 Node 进程而不重写算法。（已于 Step 1 实机验证畅通，详见 D-006，无需触发退路。）
+
+### D-005：采用零本地持久化与无状态纯自动架构，关闭手动配置
+
+- 日期：2026-11-30
+- 状态：生效（替代 D-002 及早期 REQUIREMENTS.md 中的本地 LRC 与持久化兜底要求）
+- 决定：关闭全部本地持久化与手动曲目配置（不做手动绑定、手动搜索覆盖、本地 LRC 导入、持久化偏移与 JSON 导出导入）；扩展全程零本地落盘（不写入 chrome.storage.local 或 IndexedDB），仅使用浏览器会话级内存缓存 chrome.storage.session 避免同会话重复请求并抵御 MV3 Service Worker 休眠。覆盖率与质量问题通过确定性自动流水线提升（MVP 先做同歌 Top-3 候选歌词质量自动优选与标准 [offset:] 标签解析；后续按需扩展非日区补名、第二公共源自动回退及跨源原文时间轴锚点对齐）。
+- 理由与依据：用户明确无意开启跨设备同步功能，任何只在单机生效的本地持久化手动设置都会导致换设备后体验漂移且占用本地空间。四方独立审查同时核实：(a) MV3 Service Worker 闲置约 30 秒会被回收，纯 JS 内存缓存会频繁蒸发，因此必须改用纯 RAM 态且随浏览器关闭清空的 chrome.storage.session；(b) Apple Music 网页音频流受 EME DRM 保护，Web Audio API 仅输出全零静音，无法靠音频波形自动计算偏移。
+- 被放弃的备选及影响：
+  - 放弃 chrome.storage.local 持久化加手动设置：破坏多设备一致预期。
+  - 放弃 chrome.storage.sync：依赖登录 Edge 微软账号同步、未上架解压缩扩展跨机 ID 不通且 100KB 配额装不下 LRC，且与用户不开同步原则冲突。
+  - 放弃仓库内置逐歌覆盖表 overrides.json 与当次临时重型手动流：前者每次改单曲都需改仓库重构建并留存个人听歌 ID，后者重操作不落盘易产生重复挫败感。
+  - 代价：单源 MVP 阶段对网易云确实未收录曲目（如 #2）与存在固定前奏时长差的曲目（如 #14）暂无人工覆写入口，需待后续多源自动回退或按实机体感再决定是否补极轻的会话临时偏移按钮。
+
+### D-006：零外部依赖构建链与 Step 1 Edge 实机采集结论固化
+
+- 日期：2026-11-30
+- 状态：生效
+- 决定：
+  - 构建与测试采用零外部 npm 依赖方案：直接使用 Node.js 24 内置 module.stripTypeScriptTypes 配合 scripts/build.mjs 输出 dist/，并用内置 node:test 直接运行 TypeScript 单元测试。
+  - 固化 Step 1 Edge 实机采集结论：Edge 上 MusicKit.currentPlaybackTime 为整秒粒度，同步引擎（Step 4）采用页面内 <audio>.currentTime 毫秒浮点时间加本地单调时钟插值，并优先从 playParams.catalogId 提取目录 ID；Edge MV3 service worker 侧直连 iTunes Lookup 与网易云 /api/cloudsearch/pc、/api/song/lyric 均已实测 HTTP 200 / code 200 且无 -460 风控，确认沿用纯扩展架构不启用本地 Node 进程退路。
+- 理由与依据：零依赖方案使仓库复制到任意装有 Node 24+ 的 Windows 机器即可直接构建测试（满足迁移规则），构建耗时低于 100ms；Step 1 实机采集（目录与资料库曲目）已验证 audioCurrentTimeSec 可精确到微秒级浮点且扩展侧直连网易云畅通。
+- 被放弃的备选及影响：放弃在首阶段引入 typescript（tsc）与 esbuild/vite 等打包依赖。代价与长期约束：无构建期静态类型检查、源码须保持可剥离 TypeScript 语法（不用 enum/namespace）、content scripts 采用无静态导入的 IIFE，且暂无法直接打包第三方 npm 库进 dist/；若未来代码规模或依赖增长，可平滑补入 tsc --noEmit 或打包器而无需重写业务模块。
+
+### D-007：匹配三道防错配门禁与 version_warning 自动展示边界
+
+- 日期：2026-11-30
+- 状态：生效
+- 决定：核心匹配器（src/core/matcher.ts）统一执行三道确定性自动命中门禁，凡 penalty > 0 或 artistSim < 0.35 一律硬拒为 unmatched：
+  - Gate 1（strong）：titleSim >= 0.60、artistSim >= 0.50 且时长差 <= 3500ms（或时长缺省）。
+  - Gate 2（artist_duration，跨语言标题补救）：artistSim >= 0.90 且满足“专辑匹配 >= 0.80 且时长差 <= 1500ms”或“跨文字体系标题、时长差 <= 500ms 且窗口内唯一去重标题”。
+  - Gate 3（version_warning，同歌异版本软命中）：titleSim >= 0.95、artistSim >= 0.90 且时长差 <= 20000ms，允许自动展示歌词但强制附带 duration_mismatch 版本差异提示。
+  - 排序保持严格弱序（可传递），仅在最终选优时对最高置信度内分差 <= 0.03 的候选按时长差升序决胜。
+- 理由与依据：相对纯字面匹配，三道门禁在 22 首 Singles 回归样本上实现网易云已收录 21/21（100%）命中与全量 0/22 错配；放宽 Gate 3 自动展示 #14 这类同歌异版本比直接静默无词更实用，但必须显式提示版本时长差以避免用户误以为同步故障；限制 Gate 2 跨脚本加 500ms 窗口可防止高产歌手未收录曲目随机撞中同歌手其他曲目。
+- 被放弃的备选及影响：放弃直接拒判所有时长差 > 3.5s 的同歌候选（会导致 #14 等单曲/专辑尾奏差版本完全无词），也放弃自动按总时长差拉伸或平推时间轴（尾奏差异下会推歪原本对齐的歌词）。

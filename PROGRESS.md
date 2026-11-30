@@ -8,27 +8,39 @@
 
 ## 当前状态
 
-Step 2（纯 TypeScript 匹配核心与 22 首离线回归测试）已完成并通过全部离线验收标准，准备进入 Step 3（歌词解析合并与本地持久化）。
+已完成 Step 1–2 编码、多代理审查后的代码质量加固（提交 `71179f0`）以及按选项 1A（零本地持久化、无状态纯自动）的文档与决策对齐（`D-005`～`D-007`），准备进入瘦身后的 Step 3。
 
 ## 最近完成
 
-- 编写可复现的夹具录制脚本（scripts/record-fixtures.mjs）并固化 22 首真实歌单离线快照（tests/fixtures/singles-22.json，含 20/22 iTunes JP 补名与 77 组网易云 /api/cloudsearch/pc 查询响应）。
-- 实现无 DOM 依赖的纯 TypeScript 匹配核心与薄接口层：
-  - src/core/text-normalize.ts（NFKC 规范化、去标题/专辑装饰后缀、多歌手拆分、Bigram 相似度与翻唱/伴奏/Live/Remix/钢琴版惩罚）。
-  - src/core/matcher.ts（JP 补名、最多 4 轮受控回退含早停与按歌手加专辑/精确时长补救、同分按时长差决胜、三条防错配门禁、同歌 Top-3 备选列表与负结果缓存）。
-  - src/core/providers.ts（薄 iTunes Lookup 与网易云 /api/cloudsearch/pc 适配层，便于后续单独替换接口）。
-- 将匹配核心接入 src/background/service-worker.ts 与诊断弹窗（src/popup/），更新 AGENTS.md 与 README.md。
+- 目标 1（代码质量加固，提交 `71179f0`）：
+  - 修复 `src/core/text-normalize.ts` 正则词边界误伤（`The Feather`、`Song (Vertigo)`）、`feat.` 与逗号多歌手拆分、单字相似度击穿及专辑名误罚问题，补齐 `カバー`/`翻自`/`原唱` 翻唱检测与跨文字体系判定。
+  - 修复 `src/core/matcher.ts` 排序非传递性、收紧 Gate 2 同脚本防错配、移除死代码第 4 查询、接入全量限流中止（`-460`/`405`/`429`）与有界负结果缓存。
+  - 修复 `src/core/normalize-snapshot.ts` 停播清空队列时残留 `mediaSession` 旧歌、`playParams.id` 来源误标与 `observedAtMs` 越界问题。
+  - 加固 `src/core/providers.ts`（统一超时、`credentials: 'omit'`、非 JSON 429 安全解析、非法 ID/`null` 别名清洗，并收拢 `createNeteaseLyricClient` 含 `pureMusic`/`nolyric` 与扩展纯音乐文案检测）。
+  - 加固 `src/collector/`、`src/manifest.json`（`minimum_chrome_version: "116"`、先注 `bridge.js` 后注 `main-world.js`、扣墙钟时间防后台节流误报 seek、清理旧监听）与 `src/background/service-worker.ts`（水合/写入串行化、按 tabId 隔离多标签页、会话存储负缓存与 60s 风控冷却、移除误导性默认探针曲目、真实 `httpStatus`、sender 校验）。
+  - 加固 `src/popup/popup.ts`、`scripts/build.mjs`（不依赖 CWD、改写检查）与 `scripts/record-fixtures.mjs`（去 `Referer`、`res.ok` 校验、记录 limit）；新增 `tests/providers.test.ts` 并补齐边界单测。
+- 目标 2（文档与决策按选项 1A 对齐）：
+  - 更新 `REQUIREMENTS.md`（收紧为无状态纯自动、关闭本地持久化/手动绑定/本地 LRC/JSON 备份、如实收缩为日区补名 + NFKC、补齐无状态与 `chrome.storage.session` 验收标准）。
+  - 更新 `DECISIONS.md`（标注 `D-002`/`D-004` 状态并新增 `D-005` 无状态决策、`D-006` 零依赖构建与 Step 1 `<audio>`/SW 实机结论、`D-007` 三道防错配门禁与 `version_warning` 规则）。
+  - 更新 `AGENTS.md` 文件索引与 `README.md` 当前事实表述。
 - 已验证：
-  - `npm.cmd test` 11/11 离线测试全部通过（耗时约 200ms）：22 首回归样本中网易云已收录曲目命中 21/21（100%），精确版本 20/21（全部误差 <= 171ms，其中 18 首 <= 1ms），#14 命中并标记 `version_warning: duration_mismatch`，#2 未收录曲目正确拦截为 `unmatched`，全量错配 0/22（0%），平均每首仅 1.32 次网易云查询；边界单测覆盖无 catalogId 上传曲目、翻唱/伴奏拦截、同歌手同窗唯一性防错配、负结果缓存与 `-460` 不缓存。
-  - `npm.cmd run build` 生成 11 个产物文件到 `dist/`，全部生成 JS 通过 `node --check`，无 `.ts` 残留导入，且 `dist/core/matcher.js` 与 `dist/core/providers.js` 已验证可作为 ESM 直接加载。
-- 已修复扩展刷新后无法自动重连已打开 `music.apple.com` 标签页的问题：新增 `scripting` 权限并在 `service-worker.ts` 中于 `onInstalled` 及采集失联时自动重注桥接脚本，同时在弹窗显示检测到的标签页数量。
-- 已验证（Edge 实机）：Step 2 匹配核心在 Edge `service worker` 侧已跑通（`マリーゴールド` 1 轮早停、1ms 误差、Live/Instrumental 正确拦截为 `unmatched`）；自动重连修复已构建并待用户在 Edge 刷新扩展后复测。
+  - `npm.cmd test` 17/17 离线单元测试全部通过（含 `tests/fixtures/singles-22.json` 79 个查询键的 22 首回归基准：网易云已收录 21/21 命中、精确版本 20/21、全量 0/22 错配；以及 `providers`、排序顺序无关性、停播不残留、正则与 Gate 2 边界单测）。
+  - `npm.cmd run build` 生成 11 个产物文件到 `dist/`，全部生成 JS 通过 `node --check`，`dist/core/*` 可作为 ESM 加载，且在非仓库根目录执行构建脚本通过。
+  - Edge 实机已验证（提交 `3797277` 实机采样，适用范围：国区目录曲目 `風の中は走るっきゃないっ! / Sangatsu no Phantasia` 与资料库曲目 `Beyond the Clouds, Only Me Downwind / Yorushika`）：`MusicKit` 采集、`playParams.catalogId`、`<audio>.currentTime` 毫秒浮点、自动重注采集脚本与 SW 直连 iTunes/网易云全链畅通。
+- 未验证：目标 1（`71179f0`）加固后的多标签页切换、空曲目探针提示与风控冷却路径尚未在 Edge 实机复测（将在 Step 4 端到端实机验收时一并覆盖）。
 
 ## 下一步
 
-1. Step 3（歌词解析合并与本地持久化）：实现 LRC 与 tlyric 按时间戳对齐合并、Top-3 同歌候选懒加载兜底（避开空壳无词版）、无译文回退、纯音乐提示、曲目映射/时间偏移/歌词本地存储及 JSON 导出导入备份。
-2. Step 4（同步引擎与可插拔 Document PiP 展示层）：实现基于 `<audio>.currentTime` 与事件对齐的毫秒同步引擎、Document PiP 双语展示、切歌/暂停清屏与偏移微调。
-3. Step 5（手动兜底与端到端验收）：实现候选切换、手动搜索、粘贴网易云链接/ID 永久绑定与导入本地 LRC；在 Edge 实际播放中逐条完成 REQUIREMENTS.md 验收并完善 README.md。
+瘦身后的 MVP 仅剩 2 步，每步作为独立可验证目标推进：
+
+1. Step 3（歌词解析合并、质量感知自动优选与会话缓存）：
+   - 纯 TypeScript 核心：LRC 与 `tlyric` 解析（支持一行多时间戳、`[offset:]`、`[mm:ss:xx]`、元信息标签与网易云 JSON 制作人员行过滤）、`±50ms` 容差时间戳对齐合并、纯音乐/无译文边界、末句时长自洽检查与离线单元测试。
+   - Top-3 同歌候选懒加载质量优选（优先同步双语完整版，自动跳过空壳无词版）。
+   - Service Worker 接入 `chrome.storage.session` 存匹配与解析后歌词缓存（设条数上限，零写入 `chrome.storage.local`），补切歌防抖与在途请求去重。
+2. Step 4（同步引擎、可插拔 Document PiP 双语展示与端到端验收）：
+   - 在页面侧实现基于 `<audio>.currentTime` 加 `performance.now()` 插值的毫秒同步引擎（预留纯参数 `offsetMs`，MVP 默认 0）。
+   - 在 `music.apple.com` 页面注入轻入口按钮经用户手势打开 Document PiP 置顶双语窗口，处理切歌/暂停/纯音乐/未命中清屏、页面刷新关闭与 `version_warning` 版本提示徽标。
+   - 在 Edge 实机逐条完成 `REQUIREMENTS.md` 验收（含验证 `chrome.storage.local` 为空及 SW 休眠后会话缓存行为），并补齐 `README.md` 使用与验收指南。
 
 ## 阻塞项
 
