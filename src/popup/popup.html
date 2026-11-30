@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Lyrics Step 1 探针</title>
+    <title>Lyrics 诊断与匹配探针</title>
     <style>
       body {
         width: 390px;
@@ -93,19 +93,19 @@
     </style>
   </head>
   <body>
-    <h1>Apple Music 采集与连通性探针（Step 1）</h1>
+    <h1>Apple Music 采集与匹配诊断</h1>
 
     <h2>当前播放状态</h2>
     <div id="stateCard" class="card">正在读取...</div>
 
     <div class="actions">
       <button id="refreshBtn" type="button">刷新状态</button>
-      <button id="probeBtn" class="primary" type="button">实测网易云与 iTunes 连通性</button>
+      <button id="probeBtn" class="primary" type="button">运行当前曲目匹配测试</button>
       <button id="copyBtn" type="button">复制诊断 JSON</button>
     </div>
     <div id="statusMsg" class="status"></div>
 
-    <h2>Service Worker 连通性结果</h2>
+    <h2>匹配与歌词探针结果</h2>
     <pre id="probeOut">尚未运行。点击上方按钮开始测试。</pre>
 
     <h2>最近事件日志</h2>

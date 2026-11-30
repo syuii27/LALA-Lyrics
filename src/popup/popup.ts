@@ -91,11 +91,18 @@ probeBtn.addEventListener('click', async () => {
     if (res.ok && res.report) {
       lastProbe = res.report;
       probeOut.textContent = JSON.stringify(res.report, null, 2);
-      const nc = res.report.neteaseSearch;
+      const mr = res.report.matchResult;
       const ly = res.report.neteaseLyric;
-      statusMsg.textContent = nc.ok
-        ? `连通成功：网易云 code=${nc.code}，返回 ${nc.songCount} 条，歌词 ${ly.lrcSyncedLines}/${ly.tlyricSyncedLines} 行。`
-        : `网易云未通过：http=${nc.httpStatus} code=${nc.code} msg=${nc.message ?? nc.error ?? 'empty'}`;
+      if (mr?.status === 'matched' && mr.selected) {
+        const diff = mr.selected.score.durDiffMs;
+        const warn = mr.versionWarning ? `，版本提示=${mr.versionWarning}` : '';
+        statusMsg.textContent = `命中(${mr.confidence})：${mr.selected.candidate.name}，时长差 ${diff ?? '?'}ms，轮次 ${mr.queriesRun.length}，歌词 ${ly.lrcSyncedLines}/${ly.tlyricSyncedLines} 行${warn}`;
+      } else if (mr?.status === 'unmatched') {
+        statusMsg.textContent = `未命中（已拦截低置信候选，轮次 ${mr.queriesRun.length}）`;
+      } else {
+        const nc = res.report.neteaseSearch;
+        statusMsg.textContent = `匹配失败：http=${nc.httpStatus} code=${nc.code} msg=${nc.message ?? nc.error ?? 'unknown'}`;
+      }
     } else {
       probeOut.textContent = res.error ?? '探针执行失败';
       statusMsg.textContent = '探针执行失败。';

@@ -1,9 +1,17 @@
 import type {
+  NegativeCacheEntry,
+  NormalizedTrack,
   PlaybackSnapshot,
   RawPlaybackPayload,
   Step1ProbeReport,
 } from '../core/types.ts';
 import { normalizePlaybackPayload } from '../core/normalize-snapshot.ts';
+import { matchTrack } from '../core/matcher.ts';
+import {
+  createItunesLookupClient,
+  createNeteaseSearchClient,
+  NETEASE_SEARCH_ENDPOINT,
+} from '../core/providers.ts';
 
 interface EventLogEntry {
   atIso: string;
@@ -18,8 +26,22 @@ interface EventLogEntry {
 const STORAGE_KEY_SNAPSHOT = 'latestSnapshot';
 const STORAGE_KEY_EVENTS = 'recentEvents';
 const MAX_EVENT_LOG = 15;
-const DEFAULT_PROBE_CATALOG_ID = '1402042897';
-const DEFAULT_PROBE_QUERY = 'マリーゴールド あいみょん';
+
+const DEFAULT_PROBE_TRACK: NormalizedTrack = {
+  trackKey: 'catalog:1402042897',
+  catalogId: '1402042897',
+  catalogIdSource: 'item.id',
+  libraryId: null,
+  isLibrary: false,
+  title: 'Marigold',
+  artist: '爱缪',
+  album: 'Marigold - Single',
+  durationMs: 308107,
+};
+
+const itunesLookup = createItunesLookupClient();
+const neteaseSearch = createNeteaseSearchClient();
+const negativeCache = new Map<string, NegativeCacheEntry>();
 
 let latestSnapshot: PlaybackSnapshot | null = null;
 let recentEvents: EventLogEntry[] = [];
@@ -96,36 +118,54 @@ function countSyncedLines(lrcText: string): number {
 }
 
 /**
- * Step 1 connectivity probe directly from the MV3 service worker.
- * Follows project rules: standard requests only, no IP spoofing, no credential persistence.
+ * Run the Step 2 multi-strategy matcher + NetEase lyric probe from the MV3 service worker.
  */
-async function runConnectivityProbe(): Promise<Step1ProbeReport> {
+async function runConnectivityProbe(bypassNegativeCache: boolean): Promise<Step1ProbeReport> {
   await loadPersistedState();
-  const track = latestSnapshot?.track ?? null;
-  const catalogIdUsed = track?.catalogId ?? (track ? null : DEFAULT_PROBE_CATALOG_ID);
+  const track = latestSnapshot?.track ?? DEFAULT_PROBE_TRACK;
+  if (bypassNegativeCache) {
+    negativeCache.delete(track.trackKey);
+  }
+
+  const matchResult = await matchTrack(track, {
+    itunesLookup,
+    neteaseSearch,
+    negativeCache,
+  });
+
+  const jp = matchResult.enrichedVariants[0] ?? null;
+  const firstQuery = matchResult.queriesRun[0] ?? null;
+  const selectedCand = matchResult.selected?.candidate ?? null;
 
   const report: Step1ProbeReport = {
     probedAtIso: new Date().toISOString(),
-    queryUsed: '',
-    catalogIdUsed,
+    queryUsed: matchResult.queriesRun.map((q) => q.keyword).join(' -> '),
+    catalogIdUsed: track.catalogId,
     itunesJp: {
-      attempted: false,
-      ok: false,
-      httpStatus: null,
-      trackName: null,
-      artistName: null,
-      durationMs: null,
-      error: null,
+      attempted: Boolean(track.catalogId),
+      ok: Boolean(jp),
+      httpStatus: track.catalogId ? 200 : null,
+      trackName: jp?.title ?? null,
+      artistName: jp?.artist ?? null,
+      durationMs: jp?.durationMs ?? null,
+      error: track.catalogId && !jp ? 'No JP catalog entry returned for this catalogId' : null,
     },
     neteaseSearch: {
-      endpoint: 'https://music.163.com/api/cloudsearch/pc',
-      ok: false,
-      httpStatus: null,
-      code: null,
-      message: null,
-      songCount: 0,
-      top1: null,
-      error: null,
+      endpoint: NETEASE_SEARCH_ENDPOINT,
+      ok: matchResult.status === 'matched' || Boolean(firstQuery?.ok),
+      httpStatus: firstQuery ? 200 : null,
+      code: firstQuery?.code ?? null,
+      message: matchResult.error,
+      songCount: matchResult.topCandidates.length,
+      top1: selectedCand
+        ? {
+            id: selectedCand.id,
+            name: selectedCand.name,
+            artists: selectedCand.artists.map((a) => a.name).filter(Boolean).join('/'),
+            durationMs: selectedCand.durationMs,
+          }
+        : null,
+      error: matchResult.error,
     },
     neteaseLyric: {
       attempted: false,
@@ -138,89 +178,14 @@ async function runConnectivityProbe(): Promise<Step1ProbeReport> {
       isInstrumental: false,
       error: null,
     },
+    matchResult,
   };
 
-  if (catalogIdUsed) {
-    report.itunesJp.attempted = true;
-    try {
-      const url = `https://itunes.apple.com/lookup?id=${encodeURIComponent(catalogIdUsed)}&country=JP&lang=ja_jp`;
-      const res = await fetch(url);
-      report.itunesJp.httpStatus = res.status;
-      if (res.ok) {
-        const json = (await res.json()) as { results?: Array<Record<string, unknown>> };
-        const first = json.results?.[0];
-        if (first) {
-          report.itunesJp.ok = true;
-          report.itunesJp.trackName = typeof first.trackName === 'string' ? first.trackName : null;
-          report.itunesJp.artistName = typeof first.artistName === 'string' ? first.artistName : null;
-          report.itunesJp.durationMs = typeof first.trackTimeMillis === 'number' ? first.trackTimeMillis : null;
-        } else {
-          report.itunesJp.error = 'No JP catalog entry returned for this catalogId';
-        }
-      } else {
-        report.itunesJp.error = `HTTP ${res.status}`;
-      }
-    } catch (err) {
-      report.itunesJp.error = err instanceof Error ? err.message : String(err);
-    }
-  }
-
-  const queryUsed =
-    report.itunesJp.trackName && report.itunesJp.artistName
-      ? `${report.itunesJp.trackName} ${report.itunesJp.artistName}`
-      : track
-        ? `${track.title} ${track.artist}`.trim()
-        : DEFAULT_PROBE_QUERY;
-  report.queryUsed = queryUsed;
-
-  try {
-    const body = new URLSearchParams({
-      s: queryUsed,
-      type: '1',
-      limit: '5',
-      offset: '0',
-    });
-    const res = await fetch(report.neteaseSearch.endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: body.toString(),
-    });
-    report.neteaseSearch.httpStatus = res.status;
-    const text = await res.text();
-    const json = JSON.parse(text) as {
-      code?: number;
-      message?: string;
-      msg?: string;
-      result?: { songs?: Array<Record<string, unknown>> };
-    };
-    const songs = json.result?.songs ?? [];
-    report.neteaseSearch.code = typeof json.code === 'number' ? json.code : null;
-    report.neteaseSearch.message = json.message ?? json.msg ?? null;
-    report.neteaseSearch.songCount = songs.length;
-    report.neteaseSearch.ok = res.ok && json.code === 200 && songs.length > 0;
-
-    if (songs[0]) {
-      const s = songs[0];
-      const ar = (s.ar ?? s.artists ?? []) as Array<{ name?: string }>;
-      report.neteaseSearch.top1 = {
-        id: Number(s.id),
-        name: String(s.name ?? ''),
-        artists: ar.map((a) => a.name ?? '').filter(Boolean).join('/'),
-        durationMs: Number(s.dt ?? s.duration ?? 0),
-      };
-    }
-  } catch (err) {
-    report.neteaseSearch.error = err instanceof Error ? err.message : String(err);
-  }
-
-  const topId = report.neteaseSearch.top1?.id ?? null;
-  if (topId) {
+  if (selectedCand) {
     report.neteaseLyric.attempted = true;
-    report.neteaseLyric.songId = topId;
+    report.neteaseLyric.songId = selectedCand.id;
     try {
-      const url = `https://music.163.com/api/song/lyric?os=pc&id=${topId}&lv=-1&kv=-1&tv=-1`;
+      const url = `https://music.163.com/api/song/lyric?os=pc&id=${selectedCand.id}&lv=-1&kv=-1&tv=-1`;
       const res = await fetch(url);
       report.neteaseLyric.httpStatus = res.status;
       const json = (await res.json()) as {
@@ -269,7 +234,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
   }
 
   if (message?.type === 'RUN_CONNECTIVITY_PROBE') {
-    runConnectivityProbe()
+    runConnectivityProbe(true)
       .then((report) => sendResponse({ ok: true, report }))
       .catch((err) =>
         sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })

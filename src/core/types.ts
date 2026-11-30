@@ -64,6 +64,102 @@ export interface PlaybackSnapshot {
   track: NormalizedTrack | null;
 }
 
+export interface CatalogMetaVariant {
+  storefront: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+}
+
+export interface NeteaseArtist {
+  id: number;
+  name: string;
+  alias: string[];
+  tns: string[];
+}
+
+export interface NeteaseSongCandidate {
+  id: number;
+  name: string;
+  alias: string[];
+  tns: string[];
+  artists: NeteaseArtist[];
+  album: string;
+  durationMs: number;
+}
+
+export interface CandidateScore {
+  total: number;
+  titleSim: number;
+  artistSim: number;
+  albumSim: number;
+  durDiffMs: number | null;
+  durScore: number;
+  penalty: number;
+}
+
+export type MatchConfidence = 'strong' | 'artist_duration' | 'version_warning' | 'unmatched';
+
+export type VersionWarning = 'duration_mismatch' | null;
+
+export interface RankedCandidate {
+  candidate: NeteaseSongCandidate;
+  score: CandidateScore;
+  confidence: MatchConfidence;
+}
+
+export interface QueryTrace {
+  round: number;
+  reason: 'enriched' | 'source' | 'title_only' | 'artist_fallback';
+  keyword: string;
+  limit: number;
+  ok: boolean;
+  code: number | null;
+  resultCount: number;
+  error: string | null;
+}
+
+export interface MatchResult {
+  trackKey: string;
+  status: 'matched' | 'unmatched' | 'error';
+  confidence: MatchConfidence;
+  versionWarning: VersionWarning;
+  selected: RankedCandidate | null;
+  sameSongAlternates: RankedCandidate[];
+  topCandidates: RankedCandidate[];
+  enrichedVariants: CatalogMetaVariant[];
+  queriesRun: QueryTrace[];
+  fromNegativeCache: boolean;
+  error: string | null;
+}
+
+export interface NegativeCacheEntry {
+  cachedAtMs: number;
+  reason: string;
+}
+
+export interface ItunesLookupResponse {
+  ok: boolean;
+  httpStatus: number | null;
+  variant: CatalogMetaVariant | null;
+  error: string | null;
+}
+
+export interface NeteaseSearchResponse {
+  ok: boolean;
+  httpStatus: number | null;
+  code: number | null;
+  message: string | null;
+  isRateLimited: boolean;
+  songs: NeteaseSongCandidate[];
+  error: string | null;
+}
+
+export type ItunesLookupFn = (catalogId: string, country: string) => Promise<ItunesLookupResponse>;
+
+export type NeteaseSearchFn = (keyword: string, limit: number) => Promise<NeteaseSearchResponse>;
+
 export interface Step1ProbeReport {
   probedAtIso: string;
   queryUsed: string;
@@ -103,4 +199,5 @@ export interface Step1ProbeReport {
     isInstrumental: boolean;
     error: string | null;
   };
+  matchResult?: MatchResult | null;
 }

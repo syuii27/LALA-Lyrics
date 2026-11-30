@@ -8,22 +8,26 @@
 
 ## 当前状态
 
-Step 1（Edge MV3 扩展采集骨架与连通性探针）已全部完成并通过 Edge 实机验证，准备进入 Step 2（纯 TypeScript 匹配核心与 22 首离线回归测试）。
+Step 2（纯 TypeScript 匹配核心与 22 首离线回归测试）已完成并通过全部离线验收标准，准备进入 Step 3（歌词解析合并与本地持久化）。
 
 ## 最近完成
 
-- 已验证（Edge 实机加载 `dist/` 播放资料库曲目 `Beyond the Clouds, Only Me Downwind / Yorushika`）：
-  - `MAIN` world 采集成功读取 `MusicKit` 事件流（`musickitAttached`、`nowPlayingItemDidChange`、`playbackStateDidChange`、`playbackTimeDidChange`），正确从 `playParams.catalogId` 提取 `6817316271`（`libraryId: i.aJG7pOXF3p5PV4a`、`durationMs: 238398`、`hasDocPiP: true`）。
-  - 实测发现 `MusicKit.currentPlaybackTime` 为整秒粒度（如 `46`），而页面 `<audio>.currentTime` 可直接读取毫秒级浮点进度（如 `45.953344`），可直接用于 Step 4 高精度同步。
-  - Edge 扩展 `service worker` 侧直连 `itunes.apple.com/lookup`（JP 还原为 `雲を抜け風下へ私だけ / ヨルシカ`）、网易云 `/api/cloudsearch/pc`（HTTP 200 / code 200，无 `-460`，top1 时长差 0ms）与 `/api/song/lyric`（61 行同步原文 + 59 行同步译文）全部畅通，无需触发 D-004 的本地 Node 退路。
-- 已验证本地构建与测试：`npm.cmd run build`、`node --check` 全部产物 JS、`npm.cmd test` 5/5 单测通过。
+- 编写可复现的夹具录制脚本（scripts/record-fixtures.mjs）并固化 22 首真实歌单离线快照（tests/fixtures/singles-22.json，含 20/22 iTunes JP 补名与 77 组网易云 /api/cloudsearch/pc 查询响应）。
+- 实现无 DOM 依赖的纯 TypeScript 匹配核心与薄接口层：
+  - src/core/text-normalize.ts（NFKC 规范化、去标题/专辑装饰后缀、多歌手拆分、Bigram 相似度与翻唱/伴奏/Live/Remix/钢琴版惩罚）。
+  - src/core/matcher.ts（JP 补名、最多 4 轮受控回退含早停与按歌手加专辑/精确时长补救、同分按时长差决胜、三条防错配门禁、同歌 Top-3 备选列表与负结果缓存）。
+  - src/core/providers.ts（薄 iTunes Lookup 与网易云 /api/cloudsearch/pc 适配层，便于后续单独替换接口）。
+- 将匹配核心接入 src/background/service-worker.ts 与诊断弹窗（src/popup/），更新 AGENTS.md 与 README.md。
+- 已验证：
+  - `npm.cmd test` 11/11 离线测试全部通过（耗时约 200ms）：22 首回归样本中网易云已收录曲目命中 21/21（100%），精确版本 20/21（全部误差 <= 171ms，其中 18 首 <= 1ms），#14 命中并标记 `version_warning: duration_mismatch`，#2 未收录曲目正确拦截为 `unmatched`，全量错配 0/22（0%），平均每首仅 1.32 次网易云查询；边界单测覆盖无 catalogId 上传曲目、翻唱/伴奏拦截、同歌手同窗唯一性防错配、负结果缓存与 `-460` 不缓存。
+  - `npm.cmd run build` 生成 11 个产物文件到 `dist/`，全部生成 JS 通过 `node --check`，无 `.ts` 残留导入，且 `dist/core/matcher.js` 与 `dist/core/providers.js` 已验证可作为 ESM 直接加载。
+- 未验证：在 Edge 扩展页点击刷新后，用诊断弹窗实机试跑 Step 2 新接入的匹配按钮（核心算法与扩展侧接口分别已验证）。
 
 ## 下一步
 
-1. Step 2（纯 TypeScript 匹配核心与离线回归测试）：实现多区补名、文本归一化、多轮回退（含按歌手加专辑与精确时长窗口）、同分时长决胜、防错配门槛与负结果缓存；固化 22 首离线回归测试夹具并在 Node v24 下验证达标（已收录 21/21 命中、全量 0/22 错配）。
-2. Step 3（歌词解析合并与本地持久化）：实现 LRC 与 tlyric 按时间戳对齐合并、无译文回退、纯音乐提示、曲目映射/时间偏移/歌词本地存储及 JSON 导出导入备份。
-3. Step 4（同步引擎与可插拔 Document PiP 展示层）：实现基于 `<audio>.currentTime` 与事件对齐的毫秒同步引擎、Document PiP 双语展示、切歌/暂停清屏与偏移微调。
-4. Step 5（手动兜底与端到端验收）：实现候选切换、手动搜索、粘贴网易云链接/ID 永久绑定与导入本地 LRC；在 Edge 实际播放中逐条完成 REQUIREMENTS.md 验收并完善 README.md。
+1. Step 3（歌词解析合并与本地持久化）：实现 LRC 与 tlyric 按时间戳对齐合并、Top-3 同歌候选懒加载兜底（避开空壳无词版）、无译文回退、纯音乐提示、曲目映射/时间偏移/歌词本地存储及 JSON 导出导入备份。
+2. Step 4（同步引擎与可插拔 Document PiP 展示层）：实现基于 `<audio>.currentTime` 与事件对齐的毫秒同步引擎、Document PiP 双语展示、切歌/暂停清屏与偏移微调。
+3. Step 5（手动兜底与端到端验收）：实现候选切换、手动搜索、粘贴网易云链接/ID 永久绑定与导入本地 LRC；在 Edge 实际播放中逐条完成 REQUIREMENTS.md 验收并完善 README.md。
 
 ## 阻塞项
 
