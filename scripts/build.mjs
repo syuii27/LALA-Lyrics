@@ -44,6 +44,10 @@ async function copyOrCompile(srcDir, distDir) {
       if (LEFTOVER_TS_IMPORT_RE.test(jsOutput)) {
         throw new Error(`Unrewritten relative .ts import remained in ${srcPath}`);
       }
+      // Skip emitting pure type-only modules that strip down to empty whitespace (e.g. core/types.ts).
+      if (jsOutput.trim().length === 0) {
+        continue;
+      }
       const outPath = distPath.slice(0, -3) + '.js';
       await fs.writeFile(outPath, jsOutput, 'utf8');
       count += 1;

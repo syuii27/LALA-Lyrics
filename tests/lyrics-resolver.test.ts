@@ -327,7 +327,7 @@ test('createTrackResolutionCoordinator debounces rapid skips, deduplicates in-fl
     },
     getCachedResult: (key) => getLyricsCacheEntry(lyricsCache, key),
     isInNegativeCache: (key) => negativeCache.has(key),
-    getRateLimitUntilMs: () => rateLimitUntil,
+    getCooldownState: () => ({ untilMs: rateLimitUntil, isRateLimit: true }),
     resolveTrack: (track) => {
       startedKeys.push(track.trackKey);
       return new Promise<ResolvedLyricsResult>((resolve) => {

@@ -301,25 +301,31 @@ export async function matchTrack(
     error: null,
   };
 
+  const buildResult = (
+    status: MatchResult['status'],
+    patch: Partial<MatchResult> = {}
+  ): MatchResult => ({
+    trackKey: track.trackKey,
+    status,
+    confidence: 'unmatched',
+    versionWarning: null,
+    selected: null,
+    sameSongAlternates: [],
+    topCandidates: [],
+    enrichedVariants: [],
+    itunesStatus: emptyItunesStatus,
+    queriesRun: [],
+    rateLimited: false,
+    fromNegativeCache: false,
+    error: null,
+    ...patch,
+  });
+
   if (deps.negativeCache) {
     const cached = deps.negativeCache.get(track.trackKey);
     if (cached) {
       if (now - cached.cachedAtMs < ttlMs) {
-        return {
-          trackKey: track.trackKey,
-          status: 'unmatched',
-          confidence: 'unmatched',
-          versionWarning: null,
-          selected: null,
-          sameSongAlternates: [],
-          topCandidates: [],
-          enrichedVariants: [],
-          itunesStatus: emptyItunesStatus,
-          queriesRun: [],
-          rateLimited: false,
-          fromNegativeCache: true,
-          error: null,
-        };
+        return buildResult('unmatched', { fromNegativeCache: true });
       }
       deps.negativeCache.delete(track.trackKey);
     }
@@ -435,9 +441,7 @@ export async function matchTrack(
     }
     const interim = rankCandidates([...candidateMap.values()], track, enrichedVariants);
     if (isStrongEarlyExit(interim)) {
-      return {
-        trackKey: track.trackKey,
-        status: 'matched',
+      return buildResult('matched', {
         confidence: interim.confidence,
         versionWarning: interim.versionWarning,
         selected: interim.selected,
@@ -446,10 +450,7 @@ export async function matchTrack(
         enrichedVariants,
         itunesStatus,
         queriesRun,
-        rateLimited: false,
-        fromNegativeCache: false,
-        error: null,
-      };
+      });
     }
   }
 
@@ -473,9 +474,7 @@ export async function matchTrack(
   }
 
   if (ranked.selected) {
-    return {
-      trackKey: track.trackKey,
-      status: 'matched',
+    return buildResult('matched', {
       confidence: ranked.confidence,
       versionWarning: ranked.versionWarning,
       selected: ranked.selected,
@@ -485,27 +484,18 @@ export async function matchTrack(
       itunesStatus,
       queriesRun,
       rateLimited,
-      fromNegativeCache: false,
-      error: null,
-    };
+    });
   }
 
   if (hadTransientError) {
-    return {
-      trackKey: track.trackKey,
-      status: 'error',
-      confidence: 'unmatched',
-      versionWarning: null,
-      selected: null,
-      sameSongAlternates: [],
+    return buildResult('error', {
       topCandidates: ranked.topCandidates,
       enrichedVariants,
       itunesStatus,
       queriesRun,
       rateLimited,
-      fromNegativeCache: false,
       error: lastError,
-    };
+    });
   }
 
   // Cache definitive misses (never cache transient network or rate-limit errors).
@@ -517,19 +507,10 @@ export async function matchTrack(
     pruneNegativeCache(deps.negativeCache, now, ttlMs, maxNeg);
   }
 
-  return {
-    trackKey: track.trackKey,
-    status: 'unmatched',
-    confidence: 'unmatched',
-    versionWarning: null,
-    selected: null,
-    sameSongAlternates: [],
+  return buildResult('unmatched', {
     topCandidates: ranked.topCandidates,
     enrichedVariants,
     itunesStatus,
     queriesRun,
-    rateLimited: false,
-    fromNegativeCache: false,
-    error: null,
-  };
+  });
 }

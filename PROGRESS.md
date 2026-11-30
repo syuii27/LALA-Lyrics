@@ -8,34 +8,33 @@
 
 ## 当前状态
 
-已完成 MVP 全量开发（Step 1–4）及 Step 3–4 双代理只读审查后全部三组问题修复（高优先级 #1–#5、中优先级 #6–#9、低优先级 #10–#12），本地 31/31 离线测试与构建校验全部通过，准备在 Windows Edge 实机复测边界项并按需迭代。
+已完成 MVP（Step 1–4）、双代理审查三组加固及全部四阶段轻量化与代码精简（按用户确认的 1B 按需匹配 + 2A 保留探针轻改 + 3 同意去启动按钮 `backdrop-filter`），32/32 本地离线测试与 15 产物构建校验全部通过，准备在 Edge 实机复核轻量化与按需休眠表现。
 
 ## 最近完成
 
-- 第 1 组高优先级修复（#1–#5，提交 `2c63a5a`）：
-  - `matcher.ts` 与 `lyrics-resolver.ts` 在搜索阶段限流或网络不可达/超时发生时立即中止后续轮次及歌词探测；`service-worker.ts` 区分限流（60s）与不可达/超时（15s）冷却期并持久化到 `chrome.storage.session`。
-  - `service-worker.ts` 新增 `tabs.onUpdated` 离开 `music.apple.com` 的快照清理及存活标签页剪枝，并改为按 tabId 独立组装和推送 `LYRICS_STATE_PUSH` / `GET_PAGE_LYRICS_STATE`，避免多标签页与本地 `<audio>` 互相污染。
-  - `pip-controller.ts` 补齐 `applySwState` 的 `observedAtMs` 时间单调性校验、扩展重载后 `!chrome.runtime?.id` 自清理卸载，以及 `openingPip` 并发锁、`loopWindow` 句柄隔离与 `requestWindow` 异步返回后的 `disposed` 校验。
-- 第 2 组中优先级修复（#6–#9，提交 `567a455`）：
-  - `sync-engine.ts` 与 `pip-controller.ts` 补齐切歌重置 `musicKitTimeSec`、基于 `outgoingAudioTimeSec` 与媒体切换事件（`loadedmetadata`/`emptied`/`durationchange`）精准解除切歌保护、`effectivePlaying` 统一源自 `clockAnchor`，以及 MusicKit 回退模式使用 `maxTimeMs` 封顶防止向后回跳。
-  - `lyrics-resolver.ts` 与 `service-worker.ts` 实现冷却期结束后同曲自动恢复解析，且不再将瞬时/冷却错误状态写入 `activeResolved` 会话存储。
-  - `pip-controller.ts` 保持现有窗口形态不变，仅加固 `.header` 层级、`.stage` `overflow: hidden` / `justify-content: safe center`、当前双语 2 行截断与矮窗自动隐藏上下句，避免缩窗或长句溢盖顶栏。
-  - `lrc-parser.ts` 扩展 `CREDIT_LINE_RE` 致谢前缀、过滤全 `00:00`/偏移全归零伪同步壳、统一 `hasTranslation` 与 `qualityTier` 口径并让正文句在同 `00:00` 优先匹配译文。
-- 第 3 组低优先级修复（#10–#12，本次提交）：
-  - `lyrics-resolver.ts` 与 `service-worker.ts` 修复 `bypassCache` 转未命中时清旧正向缓存、探针瞬时错误不覆写正常在播歌词、`generation`/`disposed` 防止晚到在途请求覆盖外部结果或卸载后回调，以及切到已缓存曲目单次推送去重。
-  - `pip-controller.ts` 脏检查签名补齐 `prevLine.text`，并将 `sync-engine.ts` 与 `service-worker.ts` 的中文 UI 文案下沉至展示层与弹窗，保持核心与后台代码英文解耦。
-  - 补齐 `tests/matcher.test.ts`、`tests/lrc-parser.test.ts`、`tests/lyrics-resolver.test.ts` 与 `tests/sync-engine.test.ts` 回归单测。
+- 阶段 1（提交 `2f6c655`）：
+  - `main-world.ts` 延后 DOM/MediaSession 读取、将永续 3s `fallbackPoll` 改为有限退避加 `play`/`visibilitychange` 唤醒，并在 PiP 关闭期间停发稳态 `playbackTimeDidChange`；`bridge.ts` 仅转发状态跃迁并监听 `pagehide`/`pageshow` 上报 `TAB_UNLOADING`。
+  - `service-worker.ts` 移除无 `"tabs"` 权限反成全网唤醒源的 `chrome.tabs.onUpdated`、优化 `tabs.onRemoved` 无关标签快速返回不水合整表、落地 1B 按需匹配（仅 `pipOpenTabIds` 非空或弹窗打开时联网匹配），并配合 `lyrics-resolver.ts` 透传 `retryAtMs` 在页面侧单次 `setTimeout` 实现冷却到期自动重试。
+- 阶段 2（提交 `967638e`）：
+  - `sync-engine.ts` 新增纯函数 `computeNextWakeDelayMs`（按下一句时间戳动态单次 `setTimeout`，播放态 1.5s 校漂封顶，暂停/非 `ready`/末句后返回 `null` 即 0 定时器）与对应单测。
+  - `pip-controller.ts` 移除 60fps `rAF` 与 100ms 轮询，改为解耦的事件驱动调度（挂在音频播放免节流页面侧，正向复用至未来原生展示层）、缓存 `boundAudio` 节点并改为零分配标量/引用脏检查。
+- 阶段 3（提交 `e7e0e4d`）：
+  - `display/loader.ts` 仅留无 `backdrop-filter` 的轻入口按钮（5.3 KB，零启动 import/监听/IPC），用户点击 `requestWindow()` 后懒加载 `pip-controller.js`，关窗立即卸载全部监听并释放歌词引用。
+  - `service-worker.ts` 将 `chrome.storage.session` 改为按曲分键 `lc:<trackKey>` + `lcKeys` 索引、删除 `activeResolved` 副本与 `recentEvents` 落盘、读缓存命中不写盘，并合并 `manifest.json` 与 `executeScript` 的 `ISOLATED` 条目。
+- 阶段 4（本次提交）：
+  - `scripts/build.mjs` 跳过全空白纯类型产物（消除死文件 `dist/core/types.js`，产物 16 -> 15 个）。
+  - 抽离 `createEmptyResolvedResult`、`makeFailedAlternateTrace`、`buildMatchResult` 与 `sync-engine` base 对象，移除 `providers.ts` 冗余 `buildTimeoutSignal` 回退与旧 `getRateLimitUntilMs` 兼容路径。
+  - 按 2A 优化 `popup.ts`（轮询 800ms -> 2000ms、紧凑字段签名取代对全量 `lines` 的 `JSON.stringify`、选择性重绘事件日志、移除冗余 250ms 刷新定时器），并同步更新 `REQUIREMENTS.md`、`README.md` 与 `PROGRESS.md`。
 - 已验证：
-  - `npm.cmd test` 31/31 离线单元测试全部通过（含 22 首 Singles 离线回归基准：网易云已收录 21/21 命中、精确版本 20/21、全量 0/22 错配）。
-  - `npm.cmd run build` 生成 16 个文件到 `dist/`；全部 14 个生成 `.js` 文件通过 `node --check`；`dist/manifest.json` 与 `dist/core/` 全部 8 个 ESM 模块加载校验通过。
+  - `npm.cmd test` 32/32 离线单元测试全部通过（含新增 `computeNextWakeDelayMs`、`retryAtMs` 及原有 22 首 Singles 基准：网易云已收录 21/21 命中、精确版本 20/21、全量 0/22 错配）。
+  - `npm.cmd run build` 生成 15 个文件到 `dist/`（已确认无 `dist/core/types.js`）；全部 13 个 `.js` 文件通过 `node --check`；`dist/manifest.json` 与 `dist/core/` 全部 7 个运行期 ESM 模块加载通过。
   - 递归检索 `src/` 全目录确认零引用 `storage.local`、`storage.sync`、`localStorage` 或 `indexedDB`，仅使用 `chrome.storage.session`。
-  - Edge 实机已验证（Step 1–3 与 Step 4 初步体验）：采集、跨区补名、Top-3 质量优选、双语解析与 Document PiP 基本播放同步初步可用。
 - 未验证：
-  - 本次三组审查修复后的边界场景（扩展重载自动关闭旧 PiP、多标签页与离开 Apple Music 跳转清理、快速切歌与缩窗防溢出、`chrome.storage.local` 为空核验及 SW 休眠后 `chrome.storage.session` 命中）尚未在 Edge 实机复测。
+  - 四阶段轻量化改造在 Windows Edge 实机的运行表现尚未复测，包括：稳态播放约 30–40s 后 `edge://extensions/` 中 Service Worker 自动休眠、未开 PiP 听歌时零匹配请求且点击按钮后懒加载瞬开 PiP、关闭 PiP 停止监听、PiP DevTools Performance 中播放态唤醒 <=2 次/秒与暂停态 0 唤醒、按曲分键 session 缓存在 SW 重启后命中及 `chrome.storage.local` 为空。
 
 ## 下一步
 
-1. 在 Windows Edge `edge://extensions/` 重新加载最新 `dist/` 后做实机边界复测；后续按需决定是否调整 Document PiP 窗口形态或进入后 MVP 增强项（如多源回退、非日区补名或原生 WPF 展示层）。
+1. 在 Windows Edge `edge://extensions/` 重新加载最新 `dist/`，按上述未验证清单实机复测；确认满意后即可长期使用，或按需规划 Document PiP 窗口形态定制 / 后期原生 Win32 透明穿透展示层。
 
 ## 阻塞项
 

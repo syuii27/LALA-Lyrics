@@ -16,13 +16,6 @@ export interface ProviderOptions {
   timeoutMs?: number;
 }
 
-function buildTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
-  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-    return AbortSignal.timeout(timeoutMs);
-  }
-  return undefined;
-}
-
 function cleanStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
@@ -77,7 +70,7 @@ export function createItunesLookupClient(
     try {
       const res = await fetchFn(url, {
         credentials: 'omit',
-        signal: buildTimeoutSignal(timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
         return {
@@ -157,7 +150,7 @@ export function createNeteaseSearchClient(
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: body.toString(),
-        signal: buildTimeoutSignal(timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       httpStatus = res.status;
       const text = await res.text();
@@ -231,7 +224,7 @@ export function createNeteaseLyricClient(
     try {
       const res = await fetchFn(url, {
         credentials: 'omit',
-        signal: buildTimeoutSignal(timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       httpStatus = res.status;
       const text = await res.text();

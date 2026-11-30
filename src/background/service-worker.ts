@@ -7,6 +7,7 @@ import type {
 } from '../core/types.ts';
 import { normalizePlaybackPayload } from '../core/normalize-snapshot.ts';
 import {
+  createEmptyResolvedResult,
   createTrackResolutionCoordinator,
   DEFAULT_DEBOUNCE_MS,
   DEFAULT_MAX_LYRICS_CACHE_ENTRIES,
@@ -211,23 +212,10 @@ function resolveLyricsForTrackKey(trackKey: string | null): ResolvedLyricsResult
   }
   const neg = negativeCache.get(trackKey);
   if (neg && Date.now() - neg.cachedAtMs < NEGATIVE_CACHE_TTL_MS) {
-    return {
-      trackKey,
-      status: 'unmatched',
-      confidence: 'unmatched',
-      versionWarning: null,
-      matchedSong: null,
-      lines: [],
-      offsetMs: 0,
-      hasTranslation: false,
-      qualityTier: null,
-      alternatesTried: [],
-      queriesRunCount: 0,
+    return createEmptyResolvedResult(trackKey, 'unmatched', {
       resolvedAtMs: neg.cachedAtMs,
       fromSessionCache: true,
-      rateLimited: false,
-      error: null,
-    };
+    });
   }
   return null;
 }

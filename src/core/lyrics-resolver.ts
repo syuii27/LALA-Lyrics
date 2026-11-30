@@ -132,6 +132,57 @@ function shouldReplaceBest(
   return incoming.quality.score > currentBest.quality.score;
 }
 
+export function createEmptyResolvedResult(
+  trackKey: string,
+  status: ResolvedLyricsStatus,
+  overrides: Partial<ResolvedLyricsResult> = {}
+): ResolvedLyricsResult {
+  return {
+    trackKey,
+    status,
+    confidence: 'unmatched',
+    versionWarning: null,
+    matchedSong: null,
+    lines: [],
+    offsetMs: 0,
+    hasTranslation: false,
+    qualityTier: null,
+    alternatesTried: [],
+    queriesRunCount: 0,
+    resolvedAtMs: Date.now(),
+    fromSessionCache: false,
+    rateLimited: false,
+    retryAtMs: null,
+    error: null,
+    ...overrides,
+  };
+}
+
+function makeFailedAlternateTrace(
+  alt: RankedCandidate,
+  opts: {
+    httpStatus?: number | null;
+    code?: number | null;
+    isRateLimited?: boolean;
+    error: string;
+  }
+): AlternateLyricTrace {
+  return {
+    songId: alt.candidate.id,
+    songName: alt.candidate.name,
+    confidence: alt.confidence,
+    durDiffMs: alt.score.durDiffMs,
+    ok: false,
+    httpStatus: opts.httpStatus ?? null,
+    code: opts.code ?? null,
+    isRateLimited: Boolean(opts.isRateLimited),
+    qualityTier: null,
+    lineCount: 0,
+    hasTranslation: false,
+    error: opts.error,
+  };
+}
+
 function buildMatchedSongSummary(alt: RankedCandidate): MatchedSongSummary {
   return {
     id: alt.candidate.id,
@@ -178,23 +229,12 @@ export async function resolveTrackLyricsDetailed(
 
   if (matchResult.status === 'error') {
     return {
-      resolved: {
-        trackKey: track.trackKey,
-        status: 'error',
-        confidence: 'unmatched',
-        versionWarning: null,
-        matchedSong: null,
-        lines: [],
-        offsetMs: 0,
-        hasTranslation: false,
-        qualityTier: null,
-        alternatesTried: [],
+      resolved: createEmptyResolvedResult(track.trackKey, 'error', {
         queriesRunCount: matchResult.queriesRun.length,
         resolvedAtMs: now,
-        fromSessionCache: false,
         rateLimited: matchResult.rateLimited,
         error: matchResult.error ?? 'Failed to match track',
-      },
+      }),
       matchResult,
     };
   }
@@ -205,23 +245,11 @@ export async function resolveTrackLyricsDetailed(
       deps.lyricsCache.delete(track.trackKey);
     }
     return {
-      resolved: {
-        trackKey: track.trackKey,
-        status: 'unmatched',
-        confidence: 'unmatched',
-        versionWarning: null,
-        matchedSong: null,
-        lines: [],
-        offsetMs: 0,
-        hasTranslation: false,
-        qualityTier: null,
-        alternatesTried: [],
+      resolved: createEmptyResolvedResult(track.trackKey, 'unmatched', {
         queriesRunCount: matchResult.queriesRun.length,
         resolvedAtMs: now,
         fromSessionCache: matchResult.fromNegativeCache,
-        rateLimited: false,
-        error: null,
-      },
+      }),
       matchResult,
     };
   }
@@ -254,20 +282,7 @@ export async function resolveTrackLyricsDetailed(
       const msg = err instanceof Error ? err.message : String(err);
       hadLyricError = true;
       lastError = msg;
-      alternatesTried.push({
-        songId: alt.candidate.id,
-        songName: alt.candidate.name,
-        confidence: alt.confidence,
-        durDiffMs: alt.score.durDiffMs,
-        ok: false,
-        httpStatus: null,
-        code: null,
-        isRateLimited: false,
-        qualityTier: null,
-        lineCount: 0,
-        hasTranslation: false,
-        error: msg,
-      });
+      alternatesTried.push(makeFailedAlternateTrace(alt, { error: msg }));
       // Abort remaining alternates immediately on network unreachable / timeout errors.
       break;
     }
@@ -277,20 +292,14 @@ export async function resolveTrackLyricsDetailed(
       hadLyricError = true;
       lastError =
         lyricRes.error ?? `NetEase lyric rate limit (${lyricRes.code ?? lyricRes.httpStatus})`;
-      alternatesTried.push({
-        songId: alt.candidate.id,
-        songName: alt.candidate.name,
-        confidence: alt.confidence,
-        durDiffMs: alt.score.durDiffMs,
-        ok: false,
-        httpStatus: lyricRes.httpStatus,
-        code: lyricRes.code,
-        isRateLimited: true,
-        qualityTier: null,
-        lineCount: 0,
-        hasTranslation: false,
-        error: lastError,
-      });
+      alternatesTried.push(
+        makeFailedAlternateTrace(alt, {
+          httpStatus: lyricRes.httpStatus,
+          code: lyricRes.code,
+          isRateLimited: true,
+          error: lastError,
+        })
+      );
       break;
     }
 
@@ -298,20 +307,13 @@ export async function resolveTrackLyricsDetailed(
       hadLyricError = true;
       lastError =
         lyricRes.error ?? `NetEase lyric error (HTTP ${lyricRes.httpStatus}, code ${lyricRes.code})`;
-      alternatesTried.push({
-        songId: alt.candidate.id,
-        songName: alt.candidate.name,
-        confidence: alt.confidence,
-        durDiffMs: alt.score.durDiffMs,
-        ok: false,
-        httpStatus: lyricRes.httpStatus,
-        code: lyricRes.code,
-        isRateLimited: false,
-        qualityTier: null,
-        lineCount: 0,
-        hasTranslation: false,
-        error: lastError,
-      });
+      alternatesTried.push(
+        makeFailedAlternateTrace(alt, {
+          httpStatus: lyricRes.httpStatus,
+          code: lyricRes.code,
+          error: lastError,
+        })
+      );
       // Abort remaining alternates immediately on HTTP/timeout/unreachable failures.
       break;
     }
@@ -349,23 +351,16 @@ export async function resolveTrackLyricsDetailed(
 
   if (!best) {
     return {
-      resolved: {
-        trackKey: track.trackKey,
-        status: 'error',
+      resolved: createEmptyResolvedResult(track.trackKey, 'error', {
         confidence: matchResult.confidence,
         versionWarning: matchResult.versionWarning,
         matchedSong: buildMatchedSongSummary(matchResult.selected),
-        lines: [],
-        offsetMs: 0,
-        hasTranslation: false,
-        qualityTier: null,
         alternatesTried,
         queriesRunCount: matchResult.queriesRun.length,
         resolvedAtMs: now,
-        fromSessionCache: false,
         rateLimited,
         error: lastError ?? 'Failed to fetch lyrics from NetEase',
-      },
+      }),
       matchResult,
     };
   }
@@ -431,7 +426,6 @@ export interface TrackResolutionCoordinatorDeps {
   resolveTrack: (track: NormalizedTrack) => Promise<ResolvedLyricsResult>;
   getCachedResult?: (trackKey: string) => ResolvedLyricsResult | null;
   isInNegativeCache?: (trackKey: string) => boolean;
-  getRateLimitUntilMs?: () => number;
   getCooldownState?: () => CooldownState;
   debounceMs?: number;
   nowMs?: () => number;
@@ -487,23 +481,10 @@ export function createTrackResolutionCoordinator(
   }
 
   function makeCachedUnmatched(trackKey: string): ResolvedLyricsResult {
-    return {
-      trackKey,
-      status: 'unmatched',
-      confidence: 'unmatched',
-      versionWarning: null,
-      matchedSong: null,
-      lines: [],
-      offsetMs: 0,
-      hasTranslation: false,
-      qualityTier: null,
-      alternatesTried: [],
-      queriesRunCount: 0,
+    return createEmptyResolvedResult(trackKey, 'unmatched', {
       resolvedAtMs: nowMs(),
       fromSessionCache: true,
-      rateLimited: false,
-      error: null,
-    };
+    });
   }
 
   function makeCooldownError(
@@ -513,26 +494,18 @@ export function createTrackResolutionCoordinator(
     isRateLimit: boolean
   ): ResolvedLyricsResult {
     const waitSec = Math.max(1, Math.ceil(remainingMs / 1000));
-    return {
-      trackKey,
-      status: 'error',
-      confidence: 'unmatched',
-      versionWarning: null,
-      matchedSong: null,
-      lines: [],
-      offsetMs: 0,
-      hasTranslation: false,
-      qualityTier: null,
-      alternatesTried: [],
-      queriesRunCount: 0,
+    return createEmptyResolvedResult(trackKey, 'error', {
       resolvedAtMs: nowMs(),
-      fromSessionCache: false,
       rateLimited: isRateLimit,
       retryAtMs: untilMs,
       error: isRateLimit
         ? `NetEase rate limit cooldown (${waitSec}s remaining)`
         : `NetEase unavailable cooldown (${waitSec}s remaining)`,
-    };
+    });
+  }
+
+  function getCooldown(): CooldownState {
+    return deps.getCooldownState ? deps.getCooldownState() : { untilMs: 0, isRateLimit: true };
   }
 
   function startResolve(track: NormalizedTrack): Promise<ResolvedLyricsResult> {
@@ -550,22 +523,9 @@ export function createTrackResolutionCoordinator(
     }
 
     const promise = rawPromise
-      .catch(
-        (err): ResolvedLyricsResult => ({
-          trackKey: track.trackKey,
-          status: 'error',
-          confidence: 'unmatched',
-          versionWarning: null,
-          matchedSong: null,
-          lines: [],
-          offsetMs: 0,
-          hasTranslation: false,
-          qualityTier: null,
-          alternatesTried: [],
-          queriesRunCount: 0,
+      .catch((err) =>
+        createEmptyResolvedResult(track.trackKey, 'error', {
           resolvedAtMs: nowMs(),
-          fromSessionCache: false,
-          rateLimited: false,
           error: err instanceof Error ? err.message : String(err),
         })
       )
@@ -604,9 +564,7 @@ export function createTrackResolutionCoordinator(
           currentResolved.status === 'error' &&
           currentResolved.queriesRunCount === 0 &&
           currentResolved.alternatesTried.length === 0;
-        const cooldown = deps.getCooldownState
-          ? deps.getCooldownState()
-          : { untilMs: deps.getRateLimitUntilMs?.() ?? 0, isRateLimit: true };
+        const cooldown = getCooldown();
         if (!isCooldownDeferredError || cooldown.untilMs - nowMs() > 0) {
           return;
         }
@@ -661,9 +619,7 @@ export function createTrackResolutionCoordinator(
         return;
       }
 
-      const cooldown = deps.getCooldownState
-        ? deps.getCooldownState()
-        : { untilMs: deps.getRateLimitUntilMs?.() ?? 0, isRateLimit: true };
+      const cooldown = getCooldown();
       const remaining = cooldown.untilMs - nowMs();
       if (remaining > 0) {
         emit(makeCooldownError(key, remaining, cooldown.untilMs, cooldown.isRateLimit));

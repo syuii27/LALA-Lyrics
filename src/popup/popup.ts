@@ -31,6 +31,7 @@ const copyBtn = document.getElementById('copyBtn') as HTMLButtonElement;
 let lastState: StateResponse | null = null;
 let lastProbe: DiagnosticProbeReport | null = null;
 let lastRenderedStateSig = '';
+let lastRenderedEventsSig = '';
 let pollTimerId: number | null = null;
 
 function row(label: string, value: string): HTMLDivElement {
@@ -155,8 +156,41 @@ function renderLyricsCard(res: StateResponse) {
   lyricsCard.replaceChildren(...rows);
 }
 
+function buildStateSignature(res: StateResponse | undefined): string {
+  if (!res) return 'null';
+  if (res.error) return `err:${res.error}`;
+  const s = res.snapshot;
+  const t = s?.track;
+  const r = res.resolvedLyrics;
+  const c = res.sessionCache;
+  const ev = res.recentEvents;
+  const topEv = Array.isArray(ev) && ev.length > 0 ? String(ev[0]?.atIso ?? '') : '';
+  return [
+    res.appleMusicTabs ?? 0,
+    res.resolving ? 1 : 0,
+    s?.source ?? '',
+    s?.eventName ?? '',
+    s?.observedAtMs ?? 0,
+    s?.isPlaying ? 1 : 0,
+    s?.currentTimeMs ?? 0,
+    t?.trackKey ?? '',
+    r?.trackKey ?? '',
+    r?.status ?? '',
+    r?.matchedSong?.id ?? '',
+    r?.qualityTier ?? '',
+    r?.lines.length ?? 0,
+    r?.fromSessionCache ? 1 : 0,
+    r?.error ?? '',
+    c?.lyricsCount ?? 0,
+    c?.negativeCount ?? 0,
+    Math.ceil((c?.rateLimitRemainingMs ?? 0) / 1000),
+    Array.isArray(ev) ? ev.length : 0,
+    topEv,
+  ].join('|');
+}
+
 function renderState(res: StateResponse | undefined) {
-  const sig = JSON.stringify(res ?? null);
+  const sig = buildStateSignature(res);
   if (sig === lastRenderedStateSig) {
     return;
   }
@@ -166,6 +200,7 @@ function renderState(res: StateResponse | undefined) {
     stateCard.replaceChildren(row('错误', '未收到扩展后台响应'));
     lyricsCard.replaceChildren(row('错误', '未收到扩展后台响应'));
     eventsOut.textContent = '暂无事件。';
+    lastRenderedEventsSig = '';
     return;
   }
   if (res.error) {
@@ -206,10 +241,12 @@ function renderState(res: StateResponse | undefined) {
 
   renderLyricsCard(res);
 
-  eventsOut.textContent =
-    Array.isArray(res.recentEvents) && res.recentEvents.length > 0
-      ? JSON.stringify(res.recentEvents, null, 2)
-      : '暂无事件。';
+  const evList = Array.isArray(res.recentEvents) ? res.recentEvents : [];
+  const evSig = `${evList.length}|${String(evList[0]?.atIso ?? '')}|${String(evList[0]?.eventName ?? '')}`;
+  if (evSig !== lastRenderedEventsSig) {
+    lastRenderedEventsSig = evSig;
+    eventsOut.textContent = evList.length > 0 ? JSON.stringify(evList, null, 2) : '暂无事件。';
+  }
 }
 
 async function fetchState(forceRefresh: boolean) {
@@ -222,18 +259,10 @@ async function fetchState(forceRefresh: boolean) {
 }
 
 refreshBtn.addEventListener('click', async () => {
-  statusMsg.textContent = '已请求页面刷新快照...';
+  statusMsg.textContent = '正在刷新页面快照...';
   try {
     await fetchState(true);
-    window.setTimeout(() => {
-      fetchState(false)
-        .then(() => {
-          statusMsg.textContent = '';
-        })
-        .catch((err) => {
-          statusMsg.textContent = err instanceof Error ? err.message : String(err);
-        });
-    }, 250);
+    statusMsg.textContent = '';
   } catch (err) {
     statusMsg.textContent = err instanceof Error ? err.message : String(err);
   }
@@ -300,7 +329,7 @@ function scheduleNextPoll() {
     } finally {
       scheduleNextPoll();
     }
-  }, 800);
+  }, 2000);
 }
 
 window.addEventListener('unload', () => {

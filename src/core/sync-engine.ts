@@ -262,20 +262,22 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
   const { track, isPlaying, resolving, anchor, nowPerfMs } = input;
   const offsetMs = input.offsetMs ?? 0;
 
+  const base: DisplayViewState = {
+    mode: 'idle',
+    trackKey: track?.trackKey ?? null,
+    trackTitle: track?.title ?? '',
+    trackArtist: track?.artist ?? '',
+    isPlaying: track ? isPlaying : false,
+    resolving: false,
+    versionWarning: null,
+    versionDiffMs: null,
+    isRateLimited: false,
+    errorReason: null,
+    frame: null,
+  };
+
   if (!track) {
-    return {
-      mode: 'idle',
-      trackKey: null,
-      trackTitle: '',
-      trackArtist: '',
-      isPlaying: false,
-      resolving: false,
-      versionWarning: null,
-      versionDiffMs: null,
-      isRateLimited: false,
-      errorReason: null,
-      frame: null,
-    };
+    return base;
   }
 
   // Never show lyrics belonging to a different trackKey.
@@ -283,98 +285,37 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
     input.resolved && input.resolved.trackKey === track.trackKey ? input.resolved : null;
 
   if (!matchedResolved) {
-    return {
-      mode: 'loading',
-      trackKey: track.trackKey,
-      trackTitle: track.title,
-      trackArtist: track.artist,
-      isPlaying,
-      resolving,
-      versionWarning: null,
-      versionDiffMs: null,
-      isRateLimited: false,
-      errorReason: null,
-      frame: null,
-    };
+    return { ...base, mode: 'loading', resolving };
   }
 
-  if (matchedResolved.status === 'instrumental') {
-    return {
-      mode: 'instrumental',
-      trackKey: track.trackKey,
-      trackTitle: track.title,
-      trackArtist: track.artist,
-      isPlaying,
-      resolving: false,
-      versionWarning: null,
-      versionDiffMs: null,
-      isRateLimited: false,
-      errorReason: null,
-      frame: null,
-    };
+  if (matchedResolved.status === 'instrumental' || matchedResolved.status === 'unmatched') {
+    return { ...base, mode: matchedResolved.status };
   }
 
   if (matchedResolved.status === 'no_lyrics') {
     return {
+      ...base,
       mode: 'no_lyrics',
-      trackKey: track.trackKey,
-      trackTitle: track.title,
-      trackArtist: track.artist,
-      isPlaying,
-      resolving: false,
       versionWarning: matchedResolved.versionWarning,
       versionDiffMs: matchedResolved.matchedSong?.durDiffMs ?? null,
-      isRateLimited: false,
-      errorReason: null,
-      frame: null,
-    };
-  }
-
-  if (matchedResolved.status === 'unmatched') {
-    return {
-      mode: 'unmatched',
-      trackKey: track.trackKey,
-      trackTitle: track.title,
-      trackArtist: track.artist,
-      isPlaying,
-      resolving: false,
-      versionWarning: null,
-      versionDiffMs: null,
-      isRateLimited: false,
-      errorReason: null,
-      frame: null,
     };
   }
 
   if (matchedResolved.status === 'error') {
     return {
+      ...base,
       mode: 'error',
-      trackKey: track.trackKey,
-      trackTitle: track.title,
-      trackArtist: track.artist,
-      isPlaying,
-      resolving: false,
-      versionWarning: null,
-      versionDiffMs: null,
       isRateLimited: matchedResolved.rateLimited,
       errorReason: matchedResolved.error,
-      frame: null,
     };
   }
 
-  const frame = computeSyncFrame(matchedResolved.lines, anchor, nowPerfMs, offsetMs);
   return {
+    ...base,
     mode: 'ready',
-    trackKey: track.trackKey,
-    trackTitle: track.title,
-    trackArtist: track.artist,
-    isPlaying,
-    resolving: false,
     versionWarning: matchedResolved.versionWarning,
     versionDiffMs: matchedResolved.matchedSong?.durDiffMs ?? null,
-    isRateLimited: false,
-    errorReason: null,
-    frame,
+    frame: computeSyncFrame(matchedResolved.lines, anchor, nowPerfMs, offsetMs),
   };
 }
 
