@@ -128,8 +128,38 @@ const coordinator = createTrackResolutionCoordinator({
   },
   onStateChange() {
     void enqueuePersist({ lyrics: true });
+    void broadcastLyricsState();
   },
 });
+
+function buildPageLyricsPayload() {
+  const active = selectActiveSnapshot();
+  const current = coordinator.getCurrentResolved();
+  const activeResolved =
+    current && active?.track && current.trackKey === active.track.trackKey ? current : null;
+  return {
+    snapshot: active,
+    resolvedLyrics: activeResolved,
+    resolving: Boolean(active?.track && coordinator.isPendingOrInFlight(active.track.trackKey)),
+  };
+}
+
+async function broadcastLyricsState(): Promise<void> {
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://music.apple.com/*' });
+    const payload = buildPageLyricsPayload();
+    await Promise.all(
+      tabs
+        .map((tab) => tab.id)
+        .filter((id): id is number => typeof id === 'number')
+        .map((tabId) =>
+          chrome.tabs.sendMessage(tabId, { type: 'LYRICS_STATE_PUSH', payload }).catch(() => {})
+        )
+    );
+  } catch {
+    // Ignore broadcast failures when no Apple Music tab is open.
+  }
+}
 
 function ensureHydrated(): Promise<void> {
   if (!hydrationPromise) {
@@ -219,8 +249,12 @@ async function savePlaybackSnapshot(tabId: number, snapshot: PlaybackSnapshot): 
     ].slice(0, MAX_EVENT_LOG);
   }
 
+  const prevActiveTrackKey = coordinator.getActiveTrackKey();
   const active = selectActiveSnapshot();
   coordinator.onActiveTrack(active?.track ?? null);
+  if ((active?.track?.trackKey ?? null) !== prevActiveTrackKey) {
+    void broadcastLyricsState();
+  }
 
   await enqueuePersist({ playback: true });
 }
@@ -230,11 +264,16 @@ async function ensureTabConnected(tabId: number): Promise<boolean> {
     await chrome.tabs.sendMessage(tabId, { type: 'REQUEST_SNAPSHOT' });
     return true;
   } catch {
-    // Re-inject ISOLATED bridge before MAIN world collector so the initial snapshot is never missed.
+    // Re-inject ISOLATED bridge & display loader before MAIN world collector so nothing is missed.
     try {
       await chrome.scripting.executeScript({
         target: { tabId },
         files: ['collector/bridge.js'],
+        world: 'ISOLATED',
+      });
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['display/loader.js'],
         world: 'ISOLATED',
       });
       await chrome.scripting.executeScript({
@@ -275,6 +314,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
         delete snapshotsByTab[key];
         const active = selectActiveSnapshot();
         coordinator.onActiveTrack(active?.track ?? null);
+        void broadcastLyricsState();
         return enqueuePersist({ playback: true });
       }
       return undefined;
@@ -400,6 +440,24 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
     savePlaybackSnapshot(sender.tab!.id as number, normalized)
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message?.type === 'GET_PAGE_LYRICS_STATE') {
+    if (!isAppleMusicSender(sender)) {
+      sendResponse({ error: 'Unauthorized sender' });
+      return false;
+    }
+    (async () => {
+      await ensureHydrated();
+      const active = selectActiveSnapshot();
+      if (active?.track) {
+        coordinator.onActiveTrack(active.track);
+      }
+      sendResponse(buildPageLyricsPayload());
+    })().catch((err) => {
+      sendResponse({ error: err instanceof Error ? err.message : String(err) });
+    });
     return true;
   }
 

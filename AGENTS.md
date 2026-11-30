@@ -9,7 +9,7 @@
 - PROGRESS.md：现在在哪，记录规则在它开头。每次开始读，结束时覆盖更新。
 - DECISIONS.md：为什么这样定，记录规则在它开头。要改相关做法前读。
 - package.json：项目脚本（`build`、`test`）与 Node.js 24+ 运行时要求声明，零外部依赖。
-- src/：扩展源码。`manifest.json` 声明 Edge MV3 权限与脚本；`core/` 为无 DOM 依赖的纯 TypeScript 核心模块，`collector/` 负责 Apple Music 网页状态采集，`background/` 为 MV3 service worker，`popup/` 为诊断/控制弹窗。
+- src/：扩展源码。`manifest.json` 声明 Edge MV3 权限与脚本；`core/` 为无 DOM 依赖的纯 TypeScript 核心模块，`collector/` 负责 Apple Music 网页状态采集，`background/` 为 MV3 service worker，`display/` 为页面入口与可插拔 Document PiP 展示层，`popup/` 为诊断弹窗。
 - scripts/：本地构建与辅助脚本（`build.mjs` 使用 Node 24 内置类型剥离生成 `dist/`，零外部依赖；`record-fixtures.mjs` 用于按需重录 22 首离线回归夹具）。
 - tests/：基于 `node:test` 的本地离线回归测试，直接运行 TypeScript 核心模块；`tests/fixtures/singles-22.json` 为公开歌单 `Singles` 全部 22 首的离线接口快照。
 - dist/：构建生成的 Edge 解压缩扩展目录，不进 git，可由 `npm.cmd run build` 重新生成。

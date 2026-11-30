@@ -37,10 +37,32 @@
         "https://music.apple.com/*"
       ],
       "js": [
+        "display/loader.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://music.apple.com/*"
+      ],
+      "js": [
         "collector/main-world.js"
       ],
       "world": "MAIN",
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "core/normalize-snapshot.js",
+        "core/sync-engine.js",
+        "display/pip-controller.js"
+      ],
+      "matches": [
+        "https://music.apple.com/*"
+      ]
     }
   ]
 }

@@ -1,0 +1,353 @@
+import type {
+  LrcLine,
+  NormalizedTrack,
+  ResolvedLyricsResult,
+  VersionWarning,
+} from './types.ts';
+
+export type ClockAnchorSource = 'audio' | 'musickit' | 'none';
+
+export interface PlaybackClockAnchor {
+  baseTimeMs: number;
+  anchorPerfMs: number;
+  isPlaying: boolean;
+  playbackRate: number;
+  durationMs: number;
+  source: ClockAnchorSource;
+}
+
+export interface ClockSampleInput {
+  audioCurrentTimeSec: number | null;
+  audioPaused: boolean | null;
+  audioPlaybackRate: number | null;
+  musicKitCurrentTimeSec: number | null;
+  musicKitIsPlaying: boolean;
+  durationMs: number;
+  nowPerfMs: number;
+  justSwitchedTrack: boolean;
+}
+
+export interface SyncFrame {
+  positionMs: number;
+  activeIndex: number;
+  prevLine: LrcLine | null;
+  currentLine: LrcLine | null;
+  nextLine: LrcLine | null;
+}
+
+export type DisplayViewMode =
+  | 'idle'
+  | 'loading'
+  | 'ready'
+  | 'instrumental'
+  | 'no_lyrics'
+  | 'unmatched'
+  | 'error';
+
+export interface DisplayViewState {
+  mode: DisplayViewMode;
+  trackKey: string | null;
+  trackTitle: string;
+  trackArtist: string;
+  isPlaying: boolean;
+  versionWarning: VersionWarning;
+  versionDiffMs: number | null;
+  statusMessage: string;
+  frame: SyncFrame | null;
+}
+
+/**
+ * Pluggable display layer contract (D-004).
+ * MVP implements this via Document PiP; future native overlays can implement the same contract.
+ */
+export interface LyricsRenderer {
+  render: (view: DisplayViewState) => void;
+  destroy: () => void;
+}
+
+const DRIFT_REANCHOR_MS = 120;
+const TRACK_SWITCH_MK_START_SEC = 2.0;
+const TRACK_SWITCH_STALE_AUDIO_SEC = 5.0;
+
+/**
+ * Estimate current playback position in milliseconds from a monotonic clock anchor.
+ * Pure parameter offsetMs (default 0 in MVP) shifts lookup earlier when positive, later when negative.
+ */
+export function estimatePlaybackTimeMs(
+  anchor: PlaybackClockAnchor | null,
+  nowPerfMs: number,
+  offsetMs = 0
+): number {
+  if (!anchor) return 0;
+
+  let rawMs = anchor.baseTimeMs;
+  if (anchor.isPlaying) {
+    const rate =
+      Number.isFinite(anchor.playbackRate) && anchor.playbackRate > 0 ? anchor.playbackRate : 1;
+    const elapsedMs = Math.max(0, nowPerfMs - anchor.anchorPerfMs);
+    rawMs = anchor.baseTimeMs + elapsedMs * rate;
+    if (anchor.durationMs > 0 && rawMs > anchor.durationMs) {
+      rawMs = anchor.durationMs;
+    }
+  }
+
+  return Math.max(0, Math.round(rawMs + offsetMs));
+}
+
+/**
+ * Reconcile live <audio> timing (sub-millisecond float) with MusicKit state (integer seconds).
+ * Guards against stale outgoing <audio>.currentTime immediately after a track switch.
+ */
+export function reconcileClockAnchor(
+  prev: PlaybackClockAnchor | null,
+  sample: ClockSampleInput
+): PlaybackClockAnchor {
+  const safeDurationMs =
+    Number.isFinite(sample.durationMs) && sample.durationMs > 0 ? Math.round(sample.durationMs) : 0;
+  const hasAudio =
+    typeof sample.audioCurrentTimeSec === 'number' &&
+    Number.isFinite(sample.audioCurrentTimeSec) &&
+    sample.audioCurrentTimeSec >= 0;
+  const hasMk =
+    typeof sample.musicKitCurrentTimeSec === 'number' &&
+    Number.isFinite(sample.musicKitCurrentTimeSec) &&
+    sample.musicKitCurrentTimeSec >= 0;
+
+  // Immediately after a track switch, ignore stale high <audio>.currentTime from the outgoing track
+  // while MusicKit already reports the new track starting near 0s.
+  const audioLooksStaleAfterSwitch =
+    sample.justSwitchedTrack &&
+    hasAudio &&
+    hasMk &&
+    (sample.musicKitCurrentTimeSec as number) <= TRACK_SWITCH_MK_START_SEC &&
+    (sample.audioCurrentTimeSec as number) > TRACK_SWITCH_STALE_AUDIO_SEC;
+
+  if (hasAudio && !audioLooksStaleAfterSwitch) {
+    const audioMs = (sample.audioCurrentTimeSec as number) * 1000;
+    const isPlaying = sample.audioPaused !== null ? !sample.audioPaused : sample.musicKitIsPlaying;
+    const rate =
+      typeof sample.audioPlaybackRate === 'number' &&
+      Number.isFinite(sample.audioPlaybackRate) &&
+      sample.audioPlaybackRate > 0
+        ? sample.audioPlaybackRate
+        : 1;
+
+    if (prev && prev.source === 'audio' && !sample.justSwitchedTrack) {
+      const samePlayState = prev.isPlaying === isPlaying && prev.playbackRate === rate;
+      const estimatedMs = estimatePlaybackTimeMs(prev, sample.nowPerfMs, 0);
+      const driftMs = Math.abs(audioMs - estimatedMs);
+
+      // Keep smooth performance.now() interpolation when <audio>.currentTime holds between hardware ticks.
+      if (samePlayState && isPlaying && audioMs === prev.baseTimeMs && driftMs <= DRIFT_REANCHOR_MS) {
+        return prev;
+      }
+      if (samePlayState && !isPlaying && driftMs < 1) {
+        return prev;
+      }
+    }
+
+    return {
+      baseTimeMs: audioMs,
+      anchorPerfMs: sample.nowPerfMs,
+      isPlaying,
+      playbackRate: rate,
+      durationMs: safeDurationMs,
+      source: 'audio',
+    };
+  }
+
+  if (hasMk) {
+    const mkMs = (sample.musicKitCurrentTimeSec as number) * 1000;
+    if (prev && prev.source === 'musickit' && !sample.justSwitchedTrack) {
+      const samePlayState = prev.isPlaying === sample.musicKitIsPlaying;
+      const estimatedMs = estimatePlaybackTimeMs(prev, sample.nowPerfMs, 0);
+      if (samePlayState && sample.musicKitIsPlaying && mkMs === prev.baseTimeMs && Math.abs(mkMs - estimatedMs) <= 1100) {
+        return prev;
+      }
+    }
+    return {
+      baseTimeMs: mkMs,
+      anchorPerfMs: sample.nowPerfMs,
+      isPlaying: sample.musicKitIsPlaying,
+      playbackRate: 1,
+      durationMs: safeDurationMs,
+      source: 'musickit',
+    };
+  }
+
+  return {
+    baseTimeMs: 0,
+    anchorPerfMs: sample.nowPerfMs,
+    isPlaying: false,
+    playbackRate: 1,
+    durationMs: safeDurationMs,
+    source: 'none',
+  };
+}
+
+/**
+ * Binary search for the last line index whose timeMs <= timeMs.
+ * Returns -1 when before the first lyric timestamp or when lines is empty.
+ */
+export function findActiveLineIndex(lines: readonly LrcLine[], timeMs: number): number {
+  const len = lines.length;
+  if (len === 0 || timeMs < lines[0].timeMs) {
+    return -1;
+  }
+
+  let lo = 0;
+  let hi = len - 1;
+  let result = -1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (lines[mid].timeMs <= timeMs) {
+      result = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  return result;
+}
+
+export function computeSyncFrame(
+  lines: readonly LrcLine[],
+  anchor: PlaybackClockAnchor | null,
+  nowPerfMs: number,
+  offsetMs = 0
+): SyncFrame {
+  const positionMs = estimatePlaybackTimeMs(anchor, nowPerfMs, offsetMs);
+  const activeIndex = findActiveLineIndex(lines, positionMs);
+
+  return {
+    positionMs,
+    activeIndex,
+    prevLine: activeIndex > 0 ? lines[activeIndex - 1] : null,
+    currentLine: activeIndex >= 0 ? lines[activeIndex] : null,
+    nextLine: activeIndex + 1 < lines.length ? lines[activeIndex + 1] : null,
+  };
+}
+
+export interface BuildDisplayViewInput {
+  track: NormalizedTrack | null;
+  isPlaying: boolean;
+  resolved: ResolvedLyricsResult | null;
+  resolving: boolean;
+  anchor: PlaybackClockAnchor | null;
+  nowPerfMs: number;
+  offsetMs?: number;
+}
+
+/**
+ * Derive a complete, self-consistent display state from playback + resolved lyrics.
+ * Guarantees stale lyrics from a previous trackKey are never rendered.
+ */
+export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayViewState {
+  const { track, isPlaying, resolving, anchor, nowPerfMs } = input;
+  const offsetMs = input.offsetMs ?? 0;
+
+  if (!track) {
+    return {
+      mode: 'idle',
+      trackKey: null,
+      trackTitle: '',
+      trackArtist: '',
+      isPlaying: false,
+      versionWarning: null,
+      versionDiffMs: null,
+      statusMessage: '当前无播放曲目，请在 Apple Music 网页版播放歌曲',
+      frame: null,
+    };
+  }
+
+  // Never show lyrics belonging to a different trackKey.
+  const matchedResolved =
+    input.resolved && input.resolved.trackKey === track.trackKey ? input.resolved : null;
+
+  if (!matchedResolved) {
+    return {
+      mode: 'loading',
+      trackKey: track.trackKey,
+      trackTitle: track.title,
+      trackArtist: track.artist,
+      isPlaying,
+      versionWarning: null,
+      versionDiffMs: null,
+      statusMessage: resolving ? '正在自动匹配双语歌词...' : '等待歌词解析...',
+      frame: null,
+    };
+  }
+
+  if (matchedResolved.status === 'instrumental') {
+    return {
+      mode: 'instrumental',
+      trackKey: track.trackKey,
+      trackTitle: track.title,
+      trackArtist: track.artist,
+      isPlaying,
+      versionWarning: null,
+      versionDiffMs: null,
+      statusMessage: '纯音乐，请欣赏',
+      frame: null,
+    };
+  }
+
+  if (matchedResolved.status === 'no_lyrics') {
+    return {
+      mode: 'no_lyrics',
+      trackKey: track.trackKey,
+      trackTitle: track.title,
+      trackArtist: track.artist,
+      isPlaying,
+      versionWarning: matchedResolved.versionWarning,
+      versionDiffMs: matchedResolved.matchedSong?.durDiffMs ?? null,
+      statusMessage: '已匹配曲目，但网易云暂无同步歌词',
+      frame: null,
+    };
+  }
+
+  if (matchedResolved.status === 'unmatched') {
+    return {
+      mode: 'unmatched',
+      trackKey: track.trackKey,
+      trackTitle: track.title,
+      trackArtist: track.artist,
+      isPlaying,
+      versionWarning: null,
+      versionDiffMs: null,
+      statusMessage: '未找到高置信度匹配歌词',
+      frame: null,
+    };
+  }
+
+  if (matchedResolved.status === 'error') {
+    return {
+      mode: 'error',
+      trackKey: track.trackKey,
+      trackTitle: track.title,
+      trackArtist: track.artist,
+      isPlaying,
+      versionWarning: null,
+      versionDiffMs: null,
+      statusMessage: matchedResolved.rateLimited
+        ? '网易云触发风控冷却，请稍后重试'
+        : `歌词获取失败：${matchedResolved.error ?? '网络异常'}`,
+      frame: null,
+    };
+  }
+
+  const frame = computeSyncFrame(matchedResolved.lines, anchor, nowPerfMs, offsetMs);
+  return {
+    mode: 'ready',
+    trackKey: track.trackKey,
+    trackTitle: track.title,
+    trackArtist: track.artist,
+    isPlaying,
+    versionWarning: matchedResolved.versionWarning,
+    versionDiffMs: matchedResolved.matchedSong?.durDiffMs ?? null,
+    statusMessage: '',
+    frame,
+  };
+}
