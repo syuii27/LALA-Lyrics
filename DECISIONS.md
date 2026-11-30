@@ -16,11 +16,11 @@
 - 理由与依据：当前实际听歌环境固定为 Windows + Apple Music 网页版，聚焦单一平台可明显缩短 MVP 路径；具体语种或曲风（如外语独立乐队曲目）只作为后续匹配验证样本，不应写进项目目标以免人为收窄产品能力。
 - 被放弃的备选及影响：放弃首阶段同时覆盖移动端或其他播放器，避免多端适配与权限兼容分散精力；跨平台扩展留待后续阶段。
 
-### D-002：优先使用网易云作为主歌词与翻译源，自动翻译延后扩展
+### D-002：主歌词源定为网易云，自动翻译延后扩展
 
 - 日期：2026-11-30
 - 状态：生效
-- 决定：最小版本优先从网易云获取带时间轴的原文歌词与中文翻译；无译文时仅显示原文，无歌词时通过手动绑定或导入本地 LRC 兜底，自动翻译（机翻或大模型翻译）不进最小版本。
+- 决定：最小版本主歌词源定为网易云音乐（同步原文与简体中文译文），架构保留后续扩展其他源的能力；自动翻译（机翻或大模型翻译）不进最小版本，具体兜底与边界见 REQUIREMENTS.md。
 - 理由与依据：重启本项目的核心痛点是现有工具对冷门曲目匹配差导致无法显示，而网易云已有歌词与翻译能满足绝大部分场景；首阶段集中把匹配、缓存与同步做稳，比引入自动翻译链路更直接有效。
 - 被放弃的备选及影响：放弃在最小版本内置本地机翻或云端翻译接口，减少外部依赖与质量调优负担；代价是网易云缺少译文的曲目在首阶段只能看原文或靠本地 LRC 补充。
 
@@ -28,6 +28,24 @@
 
 - 日期：2026-11-30
 - 状态：生效
-- 决定：`README.md` 面向人类使用者，只保留项目概览与安装、运行、验证说明；最小需求、暂不做项与验收标准独立写入 `REQUIREMENTS.md`，并在 `AGENTS.md` 中登记职责与阅读时机，不把开发规格只放在 `README.md`。
-- 理由与依据：agent 按工作规则不会每次都读 `README.md`，把规格只放在 `README.md` 容易漏读，同时也会让 `README.md` 变杂、影响人类快速理解项目。
-- 被放弃的备选及影响：放弃将详细需求直接写进 `README.md` 或复制到 `AGENTS.md`，避免职责混淆与多处维护漂移；代价是多维护一份 `REQUIREMENTS.md`。
+- 决定：README.md 面向人类使用者，只保留项目做什么、为什么以及安装、运行、验证说明；最小需求、暂不做项与验收标准独立写入 REQUIREMENTS.md，并在 AGENTS.md 中登记职责与阅读时机，不把开发规格放在 README.md。
+- 理由与依据：agent 按工作规则不会每次都读 README.md，把规格只放在 README.md 容易漏读，同时也会让 README.md 变杂、影响人类快速理解项目。
+- 被放弃的备选及影响：放弃将详细需求直接写进 README.md 或复制到 AGENTS.md，避免职责混淆与多处维护漂移；代价是多维护一份 REQUIREMENTS.md。
+
+### D-004：MVP 采用三层解耦的 Edge MV3 扩展 + 纯 TypeScript 核心 + 可替换 Document PiP 展示层
+
+- 日期：2026-11-30
+- 状态：生效
+- 决定：MVP 采用单一仓库内的 Microsoft Edge Manifest V3 扩展，按“采集层（MusicKit MAIN world）— 匹配与同步核心（纯 TypeScript 模块，可在 Node.js v24 下离线回归测试）— 可插拔展示层（首版 Document PiP）”三层解耦实现；暂不新建独立 PLAN.md，Phase 0 实测依据归本条目，分步实施清单归 PROGRESS.md。
+- 理由与依据：
+  - Phase 0 实测结果（2026-11-30，本机 Windows + Edge + 公开歌单 Singles 全部 22 首样本）：
+    - Edge 控制台已验证存在 window.MusicKit.getInstance() 与 documentPictureInPicture；资料库曲目 item.id 以 i. 开头，真实 catalogId 位于 item.attributes.playParams.catalogId，durationInMillis 精确到毫秒，isrc 为 undefined。
+    - itunes.apple.com/lookup 单次批量请求在日区返回 20/22 首，自动还原 9 首标题与 13 位歌手原名。
+    - 本机匿名直连网易云 /api/cloudsearch/pc 与 /api/song/lyric 全程 HTTP 200 / code 200、0 次 -460 风控（/api/search/get/web 返回 0 条不可用）；22 首中实测网易云收录 21 首（#2 金盞花は遥か遠く / anone 未收录），已收录曲目 100% 含同步原文与中文译文。相对基线（国区字面 top1：精确命中 11/22、错版或无词 5/22、错配 6/22），首版多区补名加时长原型精确命中 19/22，结合 #18 按歌手加专辑与精确时长（误差 1ms）定向实测，已收录曲目可达 21/21 命中且全量 0 错配。
+  - 架构取舍：项目核心价值在精准采集与跨区冷门匹配而非窗口外壳；MV3 扩展声明 host_permissions 后 service worker 跨域请求不受 CORS 限制，零本地进程、无 localhost 鉴权与注册表迁移负担；三层解耦后，若日后需无边框透明穿透桌面窗，可单独追加只做渲染的本地 WPF 窗而不改动采集与匹配核心。
+- 被放弃的备选及影响：
+  - 放弃 MVP 阶段直接做扩展加 C# WPF 双端：首阶段增加跨进程通信与双语言维护成本，且开源库 Lyricify.Lyrics.Helper（Apache-2.0）仅可复用接口与解析，无法解决跨区冷门匹配问题；保留 WPF 作为后续可插拔原生展示层。
+  - 放弃 Node 服务加 WebView2 壳：WebView2 宿主仍需 C# 或 C++，并非纯 TypeScript 单栈。
+  - 放弃纯 Windows SMTC 桌面端：SMTC 缺少 Apple Music catalogId 且网页版时间轴精度受限。
+  - 放弃新建独立 PLAN.md：避免与 REQUIREMENTS.md、PROGRESS.md 职责重叠并在编码完成后过期。
+- 未决风险与退路：Edge 扩展 service worker 侧直连网易云 /api/cloudsearch/pc 尚未实测（Node 侧已验证可用），列为 Step 1 首个验证项；若扩展侧受限，因匹配核心为纯 TypeScript 模块，可平移至本地 Node 进程而不重写算法。
