@@ -1,0 +1,20 @@
+# Regenerable outputs
+tmp/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Local logs and caches
+*.log
+.cache/
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
