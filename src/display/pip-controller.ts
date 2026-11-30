@@ -7,6 +7,7 @@ import type {
 import { normalizePlaybackPayload } from '../core/normalize-snapshot.ts';
 import {
   buildDisplayViewState,
+  computeNextWakeDelayMs,
   reconcileClockAnchor,
 } from '../core/sync-engine.ts';
 import type {
@@ -14,6 +15,7 @@ import type {
   LyricsRenderer,
   PlaybackClockAnchor,
 } from '../core/sync-engine.ts';
+import type { LrcLine } from '../core/types.ts';
 
 interface DocumentPictureInPictureApi {
   window: Window | null;
@@ -30,7 +32,6 @@ const CHANNEL = 'AM_LYRICS_COLLECTOR_V1';
 const HOST_ELEMENT_ID = 'am-lyrics-pip-launcher-host';
 const PIP_WIDTH = 460;
 const PIP_HEIGHT = 196;
-const BACKUP_TICK_MS = 100;
 
 const PIP_STYLES = `
   * {
@@ -311,33 +312,57 @@ function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   shell.append(header, stage);
   doc.body.appendChild(shell);
 
-  let lastSig = '';
+  let lastMode = '';
+  let lastTrackKey: string | null = null;
+  let lastTrackTitle = '';
+  let lastTrackArtist = '';
+  let lastIsPlaying = false;
+  let lastVersionWarning: string | null = null;
+  let lastVersionDiffMs: number | null = null;
+  let lastStatusText = '';
+  let lastPrevLine: LrcLine | null = null;
+  let lastCurrLine: LrcLine | null = null;
+  let lastNextLine: LrcLine | null = null;
+  let hasRenderedOnce = false;
 
   return {
     render(view: DisplayViewState) {
       if (pipWindow.closed) return;
 
       const statusText = formatStatusMessage(view);
-      const sig = [
-        view.mode,
-        view.trackKey ?? '',
-        view.trackTitle,
-        view.trackArtist,
-        view.isPlaying ? '1' : '0',
-        view.versionWarning ?? '',
-        view.versionDiffMs ?? '',
-        statusText,
-        view.frame ? String(view.frame.activeIndex) : '',
-        view.frame?.prevLine?.text ?? '',
-        view.frame?.currentLine?.text ?? '',
-        view.frame?.currentLine?.translation ?? '',
-        view.frame?.nextLine?.text ?? '',
-      ].join('|');
+      const prevLine = view.frame?.prevLine ?? null;
+      const currLine = view.frame?.currentLine ?? null;
+      const nextLine = view.frame?.nextLine ?? null;
 
-      if (sig === lastSig) {
+      if (
+        hasRenderedOnce &&
+        view.mode === lastMode &&
+        view.trackKey === lastTrackKey &&
+        view.trackTitle === lastTrackTitle &&
+        view.trackArtist === lastTrackArtist &&
+        view.isPlaying === lastIsPlaying &&
+        view.versionWarning === lastVersionWarning &&
+        view.versionDiffMs === lastVersionDiffMs &&
+        statusText === lastStatusText &&
+        prevLine === lastPrevLine &&
+        currLine === lastCurrLine &&
+        nextLine === lastNextLine
+      ) {
         return;
       }
-      lastSig = sig;
+
+      hasRenderedOnce = true;
+      lastMode = view.mode;
+      lastTrackKey = view.trackKey;
+      lastTrackTitle = view.trackTitle;
+      lastTrackArtist = view.trackArtist;
+      lastIsPlaying = view.isPlaying;
+      lastVersionWarning = view.versionWarning;
+      lastVersionDiffMs = view.versionDiffMs;
+      lastStatusText = statusText;
+      lastPrevLine = prevLine;
+      lastCurrLine = currLine;
+      lastNextLine = nextLine;
 
       metaEl.replaceChildren();
       if (view.trackTitle) {
@@ -496,10 +521,8 @@ export function mountPipDisplay(runtimeId: string): () => void {
   const offsetMs = 0; // Pure sync offset parameter (MVP default 0, never persisted).
 
   let pipWindow: Window | null = null;
-  let loopWindow: Window | null = null;
   let renderer: LyricsRenderer | null = null;
-  let pipRafId: number | null = null;
-  let pipBackupIntervalId: number | null = null;
+  let nextWakeTimerId: number | null = null;
   let cooldownRetryTimerId: number | null = null;
   let boundAudio: HTMLAudioElement | null = null;
   let openingPip = false;
@@ -571,17 +594,29 @@ export function mountPipDisplay(runtimeId: string): () => void {
     if (!boundAudio) return;
     boundAudio.removeEventListener('play', onAudioEvent);
     boundAudio.removeEventListener('pause', onAudioEvent);
-    boundAudio.removeEventListener('seeking', onAudioSeeked);
-    boundAudio.removeEventListener('seeked', onAudioSeeked);
+    boundAudio.removeEventListener('playing', onAudioEvent);
+    boundAudio.removeEventListener('waiting', onAudioEvent);
     boundAudio.removeEventListener('ratechange', onAudioEvent);
     boundAudio.removeEventListener('ended', onAudioEvent);
-    boundAudio.removeEventListener('loadedmetadata', onAudioMediaSwitched);
-    boundAudio.removeEventListener('emptied', onAudioMediaSwitched);
-    boundAudio.removeEventListener('durationchange', onAudioMediaSwitched);
+    boundAudio.removeEventListener('seeking', onAudioReset);
+    boundAudio.removeEventListener('seeked', onAudioReset);
+    boundAudio.removeEventListener('loadedmetadata', onAudioReset);
+    boundAudio.removeEventListener('emptied', onAudioReset);
+    boundAudio.removeEventListener('durationchange', onAudioReset);
     boundAudio = null;
   }
 
-  function ensureAudioBound(): HTMLAudioElement | null {
+  function ensureAudioBound(forceRescan = false): HTMLAudioElement | null {
+    // Reuse cached <audio> element instead of scanning document.querySelectorAll('audio') on every tick.
+    if (
+      !forceRescan &&
+      boundAudio &&
+      boundAudio.isConnected &&
+      boundAudio.readyState > 0 &&
+      (!boundAudio.paused || !isPlaying)
+    ) {
+      return boundAudio;
+    }
     const audio = findPreferredAudioElement();
     if (audio === boundAudio) return audio;
     detachAudioListeners();
@@ -589,58 +624,51 @@ export function mountPipDisplay(runtimeId: string): () => void {
       boundAudio = audio;
       audio.addEventListener('play', onAudioEvent);
       audio.addEventListener('pause', onAudioEvent);
-      audio.addEventListener('seeking', onAudioSeeked);
-      audio.addEventListener('seeked', onAudioSeeked);
+      audio.addEventListener('playing', onAudioEvent);
+      audio.addEventListener('waiting', onAudioEvent);
       audio.addEventListener('ratechange', onAudioEvent);
       audio.addEventListener('ended', onAudioEvent);
-      audio.addEventListener('loadedmetadata', onAudioMediaSwitched);
-      audio.addEventListener('emptied', onAudioMediaSwitched);
-      audio.addEventListener('durationchange', onAudioMediaSwitched);
+      audio.addEventListener('seeking', onAudioReset);
+      audio.addEventListener('seeked', onAudioReset);
+      audio.addEventListener('loadedmetadata', onAudioReset);
+      audio.addEventListener('emptied', onAudioReset);
+      audio.addEventListener('durationchange', onAudioReset);
     }
     return audio;
   }
 
-  function onAudioMediaSwitched() {
-    if (!isExtensionContextAlive()) {
-      teardown();
-      return;
-    }
+  function onAudioReset() {
     justSwitchedTrack = false;
     outgoingAudioTimeSec = null;
     clockAnchor = null;
-    syncAndRender();
-  }
-
-  function onAudioSeeked() {
-    if (!isExtensionContextAlive()) {
-      teardown();
-      return;
-    }
-    justSwitchedTrack = false;
-    outgoingAudioTimeSec = null;
-    clockAnchor = null;
-    syncAndRender();
+    syncAndRender(true);
   }
 
   function onAudioEvent() {
-    if (!isExtensionContextAlive()) {
-      teardown();
-      return;
-    }
-    syncAndRender();
+    syncAndRender(false);
   }
 
-  function syncAndRender() {
+  function stopSyncSchedule() {
+    if (nextWakeTimerId !== null) {
+      window.clearTimeout(nextWakeTimerId);
+      nextWakeTimerId = null;
+    }
+  }
+
+  function syncAndRender(forceAudioRescan = false) {
     if (!isExtensionContextAlive()) {
       teardown();
       return;
     }
     if (!renderer || !pipWindow || pipWindow.closed) {
+      stopSyncSchedule();
       return;
     }
 
+    stopSyncSchedule();
+
     const nowPerfMs = performance.now();
-    const audio = ensureAudioBound();
+    const audio = ensureAudioBound(forceAudioRescan);
     const hasLiveAudio = Boolean(
       audio && audio.readyState > 0 && Number.isFinite(audio.currentTime)
     );
@@ -695,64 +723,15 @@ export function mountPipDisplay(runtimeId: string): () => void {
     });
 
     renderer.render(view);
-  }
 
-  function stopPipLoop() {
-    if (loopWindow) {
-      if (pipRafId !== null) {
-        try {
-          loopWindow.cancelAnimationFrame(pipRafId);
-        } catch {
-          // Ignore if PiP window already closed.
-        }
-      }
-      if (pipBackupIntervalId !== null) {
-        try {
-          loopWindow.clearInterval(pipBackupIntervalId);
-        } catch {
-          // Ignore if PiP window already closed.
-        }
-      }
+    // Event-driven next-line scheduling on the audio-playing page context (0 timers when paused/idle).
+    const delayMs = computeNextWakeDelayMs(view, clockAnchor, { justSwitchedTrack });
+    if (delayMs !== null) {
+      nextWakeTimerId = window.setTimeout(() => {
+        nextWakeTimerId = null;
+        syncAndRender(false);
+      }, delayMs);
     }
-    loopWindow = null;
-    pipRafId = null;
-    pipBackupIntervalId = null;
-  }
-
-  function startPipLoop() {
-    stopPipLoop();
-    if (!pipWindow || pipWindow.closed) return;
-    const targetWin = pipWindow;
-    loopWindow = targetWin;
-
-    const tick = () => {
-      if (!isExtensionContextAlive()) {
-        teardown();
-        return;
-      }
-      if (pipWindow !== targetWin || targetWin.closed) {
-        if (loopWindow === targetWin) stopPipLoop();
-        return;
-      }
-      syncAndRender();
-      if (pipWindow === targetWin && !targetWin.closed && isExtensionContextAlive()) {
-        pipRafId = targetWin.requestAnimationFrame(tick);
-      }
-    };
-
-    pipRafId = targetWin.requestAnimationFrame(tick);
-    // Keep line switches timely even if rAF slows while another desktop app is focused.
-    pipBackupIntervalId = targetWin.setInterval(() => {
-      if (!isExtensionContextAlive()) {
-        teardown();
-        return;
-      }
-      if (pipWindow !== targetWin || targetWin.closed) {
-        if (loopWindow === targetWin) stopPipLoop();
-        return;
-      }
-      syncAndRender();
-    }, BACKUP_TICK_MS);
   }
 
   function applySwState(payload: PageLyricsPushPayload | null | undefined) {
@@ -972,8 +951,9 @@ export function mountPipDisplay(runtimeId: string): () => void {
         'pagehide',
         () => {
           if (pipWindow === nextPip) {
-            stopPipLoop();
+            stopSyncSchedule();
             clearCooldownRetryTimer();
+            detachAudioListeners();
             pipWindow = null;
             renderer = null;
             updateLauncherUi();
@@ -984,8 +964,7 @@ export function mountPipDisplay(runtimeId: string): () => void {
       );
 
       notifyPipVisibility(true);
-      syncAndRender();
-      startPipLoop();
+      syncAndRender(true);
       window.postMessage({ channel: CHANNEL, type: 'REQUEST_SNAPSHOT' }, window.location.origin);
       pullStateFromSw();
     } catch {
@@ -1005,7 +984,7 @@ export function mountPipDisplay(runtimeId: string): () => void {
     if (disposed) return;
     const hadOpenPip = Boolean(pipWindow && !pipWindow.closed);
     disposed = true;
-    stopPipLoop();
+    stopSyncSchedule();
     clearCooldownRetryTimer();
     detachAudioListeners();
     window.removeEventListener('message', onWindowMessage);

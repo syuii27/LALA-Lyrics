@@ -73,6 +73,9 @@ const TRACK_SWITCH_MK_START_SEC = 2.0;
 const TRACK_SWITCH_STALE_AUDIO_SEC = 1.5;
 const TRACK_SWITCH_STALE_AUDIO_NO_MK_SEC = 5.0;
 const MUSICKIT_MAX_INTERPOLATION_LEAD_MS = 1500;
+const DEFAULT_MIN_WAKE_DELAY_MS = 20;
+const DEFAULT_MAX_WAKE_DELAY_MS = 1500;
+const TRACK_SWITCH_RECHECK_MS = 120;
 
 /**
  * Estimate current playback position in milliseconds from a monotonic clock anchor.
@@ -373,4 +376,39 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
     errorReason: null,
     frame,
   };
+}
+
+export interface NextWakeDelayOptions {
+  minDelayMs?: number;
+  maxDelayMs?: number;
+  justSwitchedTrack?: boolean;
+}
+
+/**
+ * Compute milliseconds until the next lyric boundary wake-up, or null when no timer is needed
+ * (paused, idle, instrumental, unmatched, error, or after the final line).
+ */
+export function computeNextWakeDelayMs(
+  view: DisplayViewState,
+  anchor: PlaybackClockAnchor | null,
+  options: NextWakeDelayOptions = {}
+): number | null {
+  if (options.justSwitchedTrack && view.trackKey !== null) {
+    return TRACK_SWITCH_RECHECK_MS;
+  }
+
+  if (view.mode !== 'ready' || !view.isPlaying || !view.frame || !view.frame.nextLine) {
+    return null;
+  }
+
+  const minDelayMs = options.minDelayMs ?? DEFAULT_MIN_WAKE_DELAY_MS;
+  const maxDelayMs = options.maxDelayMs ?? DEFAULT_MAX_WAKE_DELAY_MS;
+  const rate =
+    anchor && Number.isFinite(anchor.playbackRate) && anchor.playbackRate > 0
+      ? anchor.playbackRate
+      : 1;
+  const remainingTrackMs = view.frame.nextLine.timeMs - view.frame.positionMs;
+  const rawDelayMs = Math.ceil(remainingTrackMs / rate);
+
+  return Math.min(maxDelayMs, Math.max(minDelayMs, rawDelayMs));
 }

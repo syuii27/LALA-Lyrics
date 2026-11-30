@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { LrcLine, NormalizedTrack, ResolvedLyricsResult } from '../src/core/types.ts';
 import {
   buildDisplayViewState,
+  computeNextWakeDelayMs,
   computeSyncFrame,
   estimatePlaybackTimeMs,
   findActiveLineIndex,
@@ -348,4 +349,95 @@ test('buildDisplayViewState covers all boundary states and blocks stale cross-tr
   assert.equal(netErrView.mode, 'error');
   assert.equal(netErrView.isRateLimited, false);
   assert.equal(netErrView.errorReason, 'timeout');
+});
+
+test('computeNextWakeDelayMs schedules next line boundary while playing and returns null when paused or non-ready', () => {
+  const track = makeTrack();
+  const resolved = makeResolved();
+  const playingAnchor = {
+    baseTimeMs: 5000,
+    anchorPerfMs: 1000,
+    isPlaying: true,
+    playbackRate: 1,
+    durationMs: 217_280,
+    source: 'audio' as const,
+  };
+
+  // Next line at 5875ms from 5000ms -> 875ms delay
+  const playingView = buildDisplayViewState({
+    track,
+    isPlaying: true,
+    resolved,
+    resolving: false,
+    anchor: playingAnchor,
+    nowPerfMs: 1000,
+  });
+  assert.equal(computeNextWakeDelayMs(playingView, playingAnchor), 875);
+
+  // At 2x playbackRate -> halves wall-clock delay to ceil(875/2) = 438ms
+  assert.equal(
+    computeNextWakeDelayMs(playingView, { ...playingAnchor, playbackRate: 2 }),
+    438
+  );
+
+  // Far-away next line (13353ms from 6000ms = 7353ms) clamps to maxDelayMs (1500ms) for drift check
+  const farView = buildDisplayViewState({
+    track,
+    isPlaying: true,
+    resolved,
+    resolving: false,
+    anchor: { ...playingAnchor, baseTimeMs: 6000 },
+    nowPerfMs: 1000,
+  });
+  assert.equal(computeNextWakeDelayMs(farView, playingAnchor), 1500);
+
+  // Very close boundary (5ms away) clamps to minDelayMs (20ms)
+  const nearView = buildDisplayViewState({
+    track,
+    isPlaying: true,
+    resolved,
+    resolving: false,
+    anchor: { ...playingAnchor, baseTimeMs: 5870 },
+    nowPerfMs: 1000,
+  });
+  assert.equal(computeNextWakeDelayMs(nearView, playingAnchor), 20);
+
+  // Paused -> null (0 timers)
+  const pausedView = buildDisplayViewState({
+    track,
+    isPlaying: false,
+    resolved,
+    resolving: false,
+    anchor: { ...playingAnchor, isPlaying: false },
+    nowPerfMs: 1000,
+  });
+  assert.equal(computeNextWakeDelayMs(pausedView, { ...playingAnchor, isPlaying: false }), null);
+
+  // Final line (nextLine === null) -> null (0 timers)
+  const endView = buildDisplayViewState({
+    track,
+    isPlaying: true,
+    resolved,
+    resolving: false,
+    anchor: { ...playingAnchor, baseTimeMs: 20_000 },
+    nowPerfMs: 1000,
+  });
+  assert.equal(computeNextWakeDelayMs(endView, playingAnchor), null);
+
+  // Non-ready states (idle / instrumental / unmatched / error) -> null (0 timers)
+  const instView = buildDisplayViewState({
+    track,
+    isPlaying: true,
+    resolved: makeResolved({ status: 'instrumental', lines: [] }),
+    resolving: false,
+    anchor: playingAnchor,
+    nowPerfMs: 1000,
+  });
+  assert.equal(computeNextWakeDelayMs(instView, playingAnchor), null);
+
+  // Track-switch guard active -> short 120ms recheck
+  assert.equal(
+    computeNextWakeDelayMs(instView, playingAnchor, { justSwitchedTrack: true }),
+    120
+  );
 });
