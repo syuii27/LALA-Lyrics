@@ -67,8 +67,10 @@ export function createDisplaySession(
   let resolving = false;
   let clockAnchor: PlaybackClockAnchor | null = null;
   let justSwitchedTrack = false;
+  let switchedTrackAtPerfMs = 0;
   let outgoingAudioTimeSec: number | null = null;
   let lastLocalObservedAtMs = 0;
+  const JUST_SWITCHED_MAX_MS = 3000;
   const offsetMs = 0; // Pure sync offset parameter (default 0, never persisted).
 
   let nextWakeTimerId: number | null = null;
@@ -145,6 +147,7 @@ export function createDisplaySession(
     activeTrack = nextTrack;
     musicKitTimeSec = nextMkTimeSec;
     justSwitchedTrack = Boolean(nextTrack);
+    switchedTrackAtPerfMs = nextTrack ? performance.now() : 0;
     outgoingAudioTimeSec = nextTrack ? captureOutgoingAudioTime() : null;
     clockAnchor = null;
     if (!nextTrack || (resolvedLyrics && resolvedLyrics.trackKey !== nextTrack.trackKey)) {
@@ -153,19 +156,30 @@ export function createDisplaySession(
     }
   }
 
+  const audioEventBindings: Array<[string, () => void]> = [
+    ['play', onAudioEvent],
+    ['pause', onAudioEvent],
+    ['playing', onAudioEvent],
+    ['waiting', onAudioEvent],
+    ['ratechange', onAudioEvent],
+    ['ended', onAudioEvent],
+    ['seeking', onAudioSeek],
+    ['seeked', onAudioSeek],
+    ['loadedmetadata', onAudioMediaChange],
+    ['emptied', onAudioMediaChange],
+    ['durationchange', onAudioMediaChange],
+  ];
+
+  function toggleAudioListeners(audio: HTMLAudioElement, attach: boolean) {
+    for (const [ev, fn] of audioEventBindings) {
+      if (attach) audio.addEventListener(ev, fn);
+      else audio.removeEventListener(ev, fn);
+    }
+  }
+
   function detachAudioListeners() {
     if (!boundAudio) return;
-    boundAudio.removeEventListener('play', onAudioEvent);
-    boundAudio.removeEventListener('pause', onAudioEvent);
-    boundAudio.removeEventListener('playing', onAudioEvent);
-    boundAudio.removeEventListener('waiting', onAudioEvent);
-    boundAudio.removeEventListener('ratechange', onAudioEvent);
-    boundAudio.removeEventListener('ended', onAudioEvent);
-    boundAudio.removeEventListener('seeking', onAudioSeek);
-    boundAudio.removeEventListener('seeked', onAudioSeek);
-    boundAudio.removeEventListener('loadedmetadata', onAudioMediaChange);
-    boundAudio.removeEventListener('emptied', onAudioMediaChange);
-    boundAudio.removeEventListener('durationchange', onAudioMediaChange);
+    toggleAudioListeners(boundAudio, false);
     boundAudio = null;
   }
 
@@ -191,17 +205,7 @@ export function createDisplaySession(
     detachAudioListeners();
     if (audio) {
       boundAudio = audio;
-      audio.addEventListener('play', onAudioEvent);
-      audio.addEventListener('pause', onAudioEvent);
-      audio.addEventListener('playing', onAudioEvent);
-      audio.addEventListener('waiting', onAudioEvent);
-      audio.addEventListener('ratechange', onAudioEvent);
-      audio.addEventListener('ended', onAudioEvent);
-      audio.addEventListener('seeking', onAudioSeek);
-      audio.addEventListener('seeked', onAudioSeek);
-      audio.addEventListener('loadedmetadata', onAudioMediaChange);
-      audio.addEventListener('emptied', onAudioMediaChange);
-      audio.addEventListener('durationchange', onAudioMediaChange);
+      toggleAudioListeners(audio, true);
     }
     return audio;
   }
@@ -241,22 +245,22 @@ export function createDisplaySession(
     );
     const audioSec = hasLiveAudio ? (audio as HTMLAudioElement).currentTime : null;
 
-    if (justSwitchedTrack && audioSec !== null) {
-      const audioResetNearZero =
-        audioSec <= 1.2 &&
-        (outgoingAudioTimeSec === null ||
-          outgoingAudioTimeSec > 1.5 ||
-          audioSec < outgoingAudioTimeSec - 0.5);
-      const audioMatchesMusicKitProgress =
-        musicKitTimeSec !== null &&
-        Math.abs(audioSec - musicKitTimeSec) <= 1.2 &&
-        (outgoingAudioTimeSec === null || Math.abs(audioSec - outgoingAudioTimeSec) > 0.2);
-      const audioMovedIntoNewTrack =
-        musicKitTimeSec !== null &&
-        musicKitTimeSec > 3 &&
-        Math.abs(audioSec - musicKitTimeSec) <= 2.5;
+    if (justSwitchedTrack) {
+      const timedOut = nowPerfMs - switchedTrackAtPerfMs >= JUST_SWITCHED_MAX_MS;
+      const audioAligned =
+        audioSec !== null &&
+        ((audioSec <= 1.2 &&
+          (outgoingAudioTimeSec === null ||
+            outgoingAudioTimeSec > 1.5 ||
+            audioSec < outgoingAudioTimeSec - 0.5)) ||
+          (musicKitTimeSec !== null &&
+            Math.abs(audioSec - musicKitTimeSec) <= 1.2 &&
+            (outgoingAudioTimeSec === null || Math.abs(audioSec - outgoingAudioTimeSec) > 0.2)) ||
+          (musicKitTimeSec !== null &&
+            musicKitTimeSec > 3 &&
+            Math.abs(audioSec - musicKitTimeSec) <= 2.5));
 
-      if (audioResetNearZero || audioMatchesMusicKitProgress || audioMovedIntoNewTrack) {
+      if (timedOut || audioAligned) {
         justSwitchedTrack = false;
         outgoingAudioTimeSec = null;
       }
@@ -290,7 +294,7 @@ export function createDisplaySession(
     renderer.render(view);
 
     // Event-driven next-line scheduling on the audio-playing page context (0 timers when paused/idle).
-    const delayMs = computeNextWakeDelayMs(view, clockAnchor, { justSwitchedTrack });
+    const delayMs = computeNextWakeDelayMs(view, clockAnchor, { justSwitchedTrack, offsetMs });
     if (delayMs !== null) {
       nextWakeTimerId = window.setTimeout(() => {
         nextWakeTimerId = null;
@@ -317,41 +321,26 @@ export function createDisplaySession(
     const nextTrack = payload.snapshot.track ?? null;
     const prevKey = activeTrack?.trackKey ?? null;
     const nextKey = nextTrack?.trackKey ?? null;
+    const swMkTimeSec =
+      payload.snapshot.source === 'musickit' ? payload.snapshot.rawCurrentTimeSec : null;
 
+    let forceAudioRescan = false;
     if (swObservedAt < lastLocalObservedAtMs) {
-      if (nextKey !== prevKey) {
+      if (nextKey !== prevKey || !nextKey) {
         return;
       }
-      if (nextKey) {
-        resolvedLyrics =
-          payload.resolvedLyrics && payload.resolvedLyrics.trackKey === nextKey
-            ? payload.resolvedLyrics
-            : null;
-        resolving = Boolean(payload.resolving);
-        scheduleCooldownRetry(resolvedLyrics);
-        syncAndRender(false);
+    } else {
+      lastLocalObservedAtMs = swObservedAt;
+      isPlaying = payload.snapshot.isPlaying;
+      if (prevKey !== nextKey) {
+        switchTrack(nextTrack, swMkTimeSec);
+        forceAudioRescan = true;
+      } else {
+        activeTrack = nextTrack;
+        if (swMkTimeSec !== null) {
+          musicKitTimeSec = swMkTimeSec;
+        }
       }
-      return;
-    }
-
-    lastLocalObservedAtMs = swObservedAt;
-    isPlaying = payload.snapshot.isPlaying;
-
-    if (prevKey !== nextKey) {
-      switchTrack(nextTrack, payload.snapshot.rawCurrentTimeSec);
-      resolvedLyrics =
-        payload.resolvedLyrics && nextKey && payload.resolvedLyrics.trackKey === nextKey
-          ? payload.resolvedLyrics
-          : null;
-      resolving = Boolean(payload.resolving);
-      scheduleCooldownRetry(resolvedLyrics);
-      syncAndRender(true);
-      return;
-    }
-
-    activeTrack = nextTrack;
-    if (payload.snapshot.rawCurrentTimeSec !== null) {
-      musicKitTimeSec = payload.snapshot.rawCurrentTimeSec;
     }
 
     resolvedLyrics =
@@ -360,8 +349,7 @@ export function createDisplaySession(
         : null;
     resolving = Boolean(payload.resolving);
     scheduleCooldownRetry(resolvedLyrics);
-
-    syncAndRender(false);
+    syncAndRender(forceAudioRescan);
   }
 
   function pullStateFromSw() {
@@ -414,15 +402,16 @@ export function createDisplaySession(
       return;
     }
 
+    const nextMkTimeSec = snap.source === 'musickit' ? snap.rawCurrentTimeSec : null;
     if (nextKey !== prevKey) {
-      switchTrack(snap.track, snap.rawCurrentTimeSec);
-      resolving = resolvedLyrics === null;
+      switchTrack(snap.track, nextMkTimeSec);
+      resolving = true;
       syncAndRender(true);
       return;
     }
 
-    if (snap.rawCurrentTimeSec !== null) {
-      musicKitTimeSec = snap.rawCurrentTimeSec;
+    if (nextMkTimeSec !== null) {
+      musicKitTimeSec = nextMkTimeSec;
     }
     activeTrack = snap.track;
     if (snap.eventName === 'seekDetected') {

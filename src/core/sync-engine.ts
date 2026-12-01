@@ -389,23 +389,45 @@ export interface NextWakeDelayOptions {
   minDelayMs?: number;
   maxDelayMs?: number;
   justSwitchedTrack?: boolean;
+  offsetMs?: number;
 }
 
 /**
  * Compute milliseconds until the next lyric boundary wake-up, or null when no timer is needed
- * (paused, idle, instrumental, unmatched, error, or after the final line).
+ * (paused, idle, instrumental, unmatched, error, clamped at anchor ceiling, or after the final line).
  */
 export function computeNextWakeDelayMs(
   view: DisplayViewState,
   anchor: PlaybackClockAnchor | null,
   options: NextWakeDelayOptions = {}
 ): number | null {
-  if (options.justSwitchedTrack && view.trackKey !== null) {
+  if (view.mode !== 'ready' || !view.isPlaying || !view.frame || view.trackKey === null) {
+    return null;
+  }
+
+  if (options.justSwitchedTrack) {
     return TRACK_SWITCH_RECHECK_MS;
   }
 
-  if (view.mode !== 'ready' || !view.isPlaying || !view.frame || !view.frame.nextLine) {
+  if (!view.frame.nextLine) {
     return null;
+  }
+
+  // Stop scheduling timers when the current anchor has already hit its clamp ceiling (durationMs or maxTimeMs);
+  // the next playback/audio event will re-anchor and resume scheduling without a 20ms busy loop.
+  if (anchor && anchor.isPlaying) {
+    const maxTimeCeiling =
+      typeof anchor.maxTimeMs === 'number' && Number.isFinite(anchor.maxTimeMs)
+        ? anchor.maxTimeMs
+        : Infinity;
+    const durationCeiling = anchor.durationMs > 0 ? anchor.durationMs : Infinity;
+    const ceilingMs = Math.min(maxTimeCeiling, durationCeiling);
+    if (Number.isFinite(ceilingMs)) {
+      const maxReachableMs = Math.max(0, Math.round(ceilingMs + (options.offsetMs ?? 0)));
+      if (view.frame.positionMs >= maxReachableMs) {
+        return null;
+      }
+    }
   }
 
   const minDelayMs = options.minDelayMs ?? DEFAULT_MIN_WAKE_DELAY_MS;

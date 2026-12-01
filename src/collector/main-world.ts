@@ -140,6 +140,11 @@
       return;
     }
 
+    // When no display is open, drop all steady-state and time-drift ticks before scanning <audio>.
+    if (!force && !trackChanged && !playStateChanged && !pipOpen) {
+      return;
+    }
+
     // Account for wall-clock elapsed time while playing so background throttling does not look like a seek.
     const elapsedSec =
       isPlaying && lastIsPlaying === true && lastEmitAtMs > 0
@@ -157,13 +162,9 @@
       currentTimeSec !== null &&
       (lastTimeSec === null || Math.floor(currentTimeSec) !== Math.floor(lastTimeSec));
 
-    // When no display is open, drop steady-state time ticks completely to avoid DOM queries and message churn.
     // When a display is open, pass integer-second transitions immediately (avoiding 500ms throttle lag in
     // MusicKit fallback mode) and drop redundant same-second playbackTimeDidChange ticks.
     if (!force && !trackChanged && !playStateChanged && !jumped) {
-      if (!pipOpen) {
-        return;
-      }
       if (!wholeSecChanged && (eventName === 'playbackTimeDidChange' || now - lastEmitAtMs < TIME_THROTTLE_MS)) {
         return;
       }
@@ -171,9 +172,6 @@
 
     // Defer DOM <audio> scan until an emission is actually required.
     audio = readAudioTiming();
-    if (!mk) {
-      currentTimeSec = audio.currentTime;
-    }
 
     const finalEventName = jumped && eventName === 'playbackTimeDidChange' ? 'seekDetected' : eventName;
     const durationSec = mk
@@ -182,41 +180,29 @@
         : null
       : audio.duration;
 
-    const payload: Record<string, unknown> = mk
-      ? {
-          source: 'musickit',
-          eventName: finalEventName,
-          observedAtMs: now,
-          storefront: readStorefront(mk),
-          isPlaying,
-          currentTimeSec,
-          durationSec,
-          audioCurrentTimeSec: audio.currentTime,
-          audioDurationSec: audio.duration,
-          item: rawItem,
-          mediaSession: null,
-        }
-      : {
-          source: mediaSession?.title ? 'mediaSession' : 'none',
-          eventName: finalEventName,
-          observedAtMs: now,
-          storefront: readStorefront(null),
-          isPlaying,
-          currentTimeSec,
-          durationSec,
-          audioCurrentTimeSec: audio.currentTime,
-          audioDurationSec: audio.duration,
-          item: null,
-          mediaSession,
-        };
-
-    lastEmitAtMs = now;
-    lastTrackKey = trackSig;
-    lastIsPlaying = isPlaying;
-    lastTimeSec = currentTimeSec;
+    const payload: Record<string, unknown> = {
+      source: mk ? 'musickit' : mediaSession?.title ? 'mediaSession' : 'none',
+      eventName: finalEventName,
+      observedAtMs: now,
+      storefront: readStorefront(mk),
+      isPlaying,
+      currentTimeSec,
+      durationSec,
+      audioCurrentTimeSec: audio.currentTime,
+      audioDurationSec: audio.duration,
+      item: mk ? rawItem : null,
+      mediaSession: mk ? null : mediaSession,
+    };
 
     // Only state transitions and explicit snapshot requests need to wake the MV3 service worker.
     const forwardToSw = allowSwForward && (force || trackChanged || playStateChanged);
+    lastEmitAtMs = now;
+    lastTimeSec = currentTimeSec;
+    if (forwardToSw) {
+      lastTrackKey = trackSig;
+      lastIsPlaying = isPlaying;
+    }
+
     window.postMessage(
       { channel: CHANNEL, type: 'PLAYBACK_RAW', payload, forwardToSw },
       window.location.origin

@@ -466,11 +466,59 @@ test('computeNextWakeDelayMs schedules next line boundary while playing and retu
   });
   assert.equal(computeNextWakeDelayMs(instView, playingAnchor), null);
 
-  // Track-switch guard active -> short 120ms recheck
+  // Track-switch guard active -> 120ms recheck only when ready & playing; 0 timers when paused or non-ready
   assert.equal(
-    computeNextWakeDelayMs(instView, playingAnchor, { justSwitchedTrack: true }),
+    computeNextWakeDelayMs(playingView, playingAnchor, { justSwitchedTrack: true }),
     120
   );
+  assert.equal(
+    computeNextWakeDelayMs(pausedView, { ...playingAnchor, isPlaying: false }, { justSwitchedTrack: true }),
+    null
+  );
+  assert.equal(
+    computeNextWakeDelayMs(instView, playingAnchor, { justSwitchedTrack: true }),
+    null
+  );
+
+  // Clamped anchor ceiling (maxTimeMs or durationMs reached with nextLine still ahead) -> null (no 20ms busy loop)
+  const clampedMkAnchor = {
+    baseTimeMs: 4300,
+    anchorPerfMs: 1000,
+    isPlaying: true,
+    playbackRate: 1,
+    durationMs: 217_280,
+    maxTimeMs: 5800,
+    source: 'musickit' as const,
+  };
+  const clampedMkView = buildDisplayViewState({
+    track,
+    isPlaying: true,
+    resolved,
+    resolving: false,
+    anchor: clampedMkAnchor,
+    nowPerfMs: 3000, // clamped to maxTimeMs=5800 while nextLine is 5875
+  });
+  assert.equal(clampedMkView.frame?.positionMs, 5800);
+  assert.equal(computeNextWakeDelayMs(clampedMkView, clampedMkAnchor), null);
+
+  const shortTrack = makeTrack({ durationMs: 10_000 });
+  const endClampedAnchor = {
+    baseTimeMs: 10_000,
+    anchorPerfMs: 1000,
+    isPlaying: true,
+    playbackRate: 1,
+    durationMs: 10_000,
+    source: 'audio' as const,
+  };
+  const endClampedView = buildDisplayViewState({
+    track: shortTrack,
+    isPlaying: true,
+    resolved, // has line at 13353ms past durationMs=10000
+    resolving: false,
+    anchor: endClampedAnchor,
+    nowPerfMs: 2000,
+  });
+  assert.equal(computeNextWakeDelayMs(endClampedView, endClampedAnchor), null);
 });
 
 test('detectLyricsLanguage classifies ja, ko, zh, and other across full track lines', () => {
