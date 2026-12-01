@@ -517,7 +517,7 @@ namespace AmLyricsNativeOverlay
     internal sealed class LayeredOverlayApp : IDisposable
     {
         private const int BASE_WIDTH_DIP = 920;
-        private const int BASE_HEIGHT_DIP = 112;
+        private const int BASE_HEIGHT_DIP = 124;
         private const int MAX_NATIVE_MSG_BYTES = 65536;
 
         private readonly object _queueLock = new object();
@@ -1047,6 +1047,27 @@ namespace AmLyricsNativeOverlay
             return "Microsoft YaHei";
         }
 
+        private static void DrawCenteredVisualLine(
+            Graphics g,
+            string text,
+            Font font,
+            float fontPx,
+            float padX,
+            float contentW,
+            float targetCenterY,
+            StringFormat fmt)
+        {
+            FontFamily fam = font.FontFamily;
+            FontStyle st = font.Style;
+            float em = Math.Max(1.0f, fam.GetEmHeight(st));
+            float ascent = fam.GetCellAscent(st);
+            // Place the visual center of CJK/Latin glyphs at targetCenterY regardless of font internal leading.
+            float visualCenterFromTop = fontPx * ((ascent - em * 0.38f) / em);
+            float drawTop = targetCenterY - visualCenterFromTop;
+            float safeBoxH = Math.Max(font.GetHeight(g) * 1.5f, fontPx * 2.4f);
+            g.DrawString(text, font, Brushes.White, new RectangleF(padX, drawTop, contentW, safeBoxH), fmt);
+        }
+
         private unsafe void RenderAndPresent()
         {
             if (_hwnd == IntPtr.Zero || _dibBits == IntPtr.Zero || _maskBitmap == null) return;
@@ -1085,13 +1106,14 @@ namespace AmLyricsNativeOverlay
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.SmoothingMode = SmoothingMode.HighQuality;
 
-                using (var fmt = new StringFormat(StringFormatFlags.NoWrap))
+                using (var fmt = new StringFormat(StringFormat.GenericTypographic))
                 {
+                    fmt.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
                     fmt.Alignment = StringAlignment.Center;
-                    fmt.LineAlignment = StringAlignment.Center;
+                    fmt.LineAlignment = StringAlignment.Near;
                     fmt.Trimming = StringTrimming.EllipsisCharacter;
 
-                    int padX = ScalePx(24);
+                    int padX = ScalePx(28);
                     int contentW = Math.Max(60, w - padX * 2);
 
                     if (!string.IsNullOrEmpty(line1))
@@ -1103,29 +1125,30 @@ namespace AmLyricsNativeOverlay
                         if (!string.IsNullOrEmpty(line2))
                         {
                             float transPx = 19.5f * scale;
-                            int line1H = (int)Math.Ceiling(origPx * 1.24f);
-                            int line2H = (int)Math.Ceiling(transPx * 1.28f);
-                            int gapPx = ScalePx(4);
-                            int blockH = line1H + gapPx + line2H;
-                            int extraTop = hasWarn ? ScalePx(8) : 0;
-                            int blockTop = Math.Max(extraTop, (h - blockH + extraTop) / 2);
-                            splitY = blockTop + line1H + gapPx / 2;
+                            float centerSpacing = origPx * 0.56f + transPx * 0.54f + ScalePx(9);
+                            float extraTop = _state.Unlocked ? ScalePx(14) : (hasWarn ? ScalePx(6) : 0);
+                            float midY = (h + extraTop) * 0.5f;
+                            float line1CenterY = midY - centerSpacing * 0.45f;
+                            float line2CenterY = line1CenterY + centerSpacing;
+                            splitY = (int)Math.Round((line1CenterY + line2CenterY) * 0.5f);
 
                             using (var f1 = new Font(family, origPx, origStyle, GraphicsUnit.Pixel))
                             {
-                                g.DrawString(line1, f1, Brushes.White, new RectangleF(padX, blockTop, contentW, line1H), fmt);
+                                DrawCenteredVisualLine(g, line1, f1, origPx, padX, contentW, line1CenterY, fmt);
                             }
                             using (var f2 = new Font("Microsoft YaHei", transPx, FontStyle.Regular, GraphicsUnit.Pixel))
                             {
-                                g.DrawString(line2, f2, Brushes.White, new RectangleF(padX, blockTop + line1H + gapPx, contentW, line2H), fmt);
+                                DrawCenteredVisualLine(g, line2, f2, transPx, padX, contentW, line2CenterY, fmt);
                             }
                         }
                         else
                         {
                             splitY = h;
+                            float extraTop = _state.Unlocked ? ScalePx(12) : 0;
+                            float centerY = (h + extraTop) * 0.5f;
                             using (var f1 = new Font(family, origPx, origStyle, GraphicsUnit.Pixel))
                             {
-                                g.DrawString(line1, f1, Brushes.White, new RectangleF(padX, ScalePx(4), contentW, h - ScalePx(8)), fmt);
+                                DrawCenteredVisualLine(g, line1, f1, origPx, padX, contentW, centerY, fmt);
                             }
                         }
                     }
@@ -1133,14 +1156,14 @@ namespace AmLyricsNativeOverlay
                     if (hasWarn)
                     {
                         float warnPx = 11.5f * scale;
-                        warnEndY = ScalePx(18);
+                        warnEndY = ScalePx(20);
                         warnStartX = w - ScalePx(180);
                         using (var fw = new Font("Microsoft YaHei", warnPx, FontStyle.Regular, GraphicsUnit.Pixel))
-                        using (var wf = new StringFormat(StringFormatFlags.NoWrap))
+                        using (var wf = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.NoClip))
                         {
                             wf.Alignment = StringAlignment.Far;
                             wf.LineAlignment = StringAlignment.Near;
-                            g.DrawString(_state.Warn, fw, Brushes.White, new RectangleF(warnStartX, ScalePx(2), w - warnStartX - ScalePx(12), warnEndY), wf);
+                            g.DrawString(_state.Warn, fw, Brushes.White, new RectangleF(warnStartX, ScalePx(3), w - warnStartX - ScalePx(12), warnEndY), wf);
                         }
                     }
                 }
@@ -1320,60 +1343,83 @@ namespace AmLyricsNativeOverlay
 
         private unsafe void DrawUnlockedFrame(byte* dstBase, int w, int h, float scale)
         {
-            // Render unlocked drag plate and painted lock/close hit buttons via temporary GDI+ bitmap.
+            // Minimal dark glass container matching Apple Music's floating bar aesthetic.
             using (var plate = new Bitmap(w, h, PixelFormat.Format32bppPArgb))
             using (Graphics g = Graphics.FromImage(plate))
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.Clear(Color.Transparent);
 
-                int r = Math.Max(8, ScalePx(12));
+                int r = Math.Max(10, ScalePx(16));
                 var rect = new Rectangle(1, 1, w - 3, h - 3);
                 using (GraphicsPath path = CreateRoundRect(rect, r))
-                using (var fill = new SolidBrush(Color.FromArgb(128, 24, 25, 30)))
-                using (var pen = new Pen(Color.FromArgb(170, 52, 170, 220), Math.Max(1.0f, 1.5f * scale)))
+                using (var fill = new SolidBrush(Color.FromArgb(158, 26, 27, 31)))
+                using (var pen = new Pen(Color.FromArgb(46, 255, 255, 255), Math.Max(1.0f, 1.0f * scale)))
                 {
                     g.FillPath(fill, path);
                     g.DrawPath(pen, path);
                 }
 
+                // Centered minimalist drag handle pill (macOS/iPadOS style).
+                int gripW = ScalePx(36);
+                int gripH = Math.Max(3, ScalePx(3));
+                var gripRect = new Rectangle((w - gripW) / 2, ScalePx(9), gripW, gripH);
+                using (GraphicsPath gp = CreateRoundRect(gripRect, Math.Max(1, gripH / 2)))
+                using (var gripBrush = new SolidBrush(Color.FromArgb(78, 255, 255, 255)))
+                {
+                    g.FillPath(gripBrush, gp);
+                }
+
+                // Subtle borderless ghost action chips at top-right.
                 int btnH = ScalePx(22);
-                int closeW = ScalePx(26);
+                int closeW = ScalePx(24);
                 int lockW = ScalePx(44);
-                int topY = ScalePx(6);
+                int topY = ScalePx(8);
                 int gap = ScalePx(6);
 
-                _closeBtnRect = new Rectangle(w - ScalePx(10) - closeW, topY, closeW, btnH);
+                _closeBtnRect = new Rectangle(w - ScalePx(12) - closeW, topY, closeW, btnH);
                 _lockBtnRect = new Rectangle(_closeBtnRect.Left - gap - lockW, topY, lockW, btnH);
 
-                using (var btnFill = new SolidBrush(Color.FromArgb(140, 52, 170, 220)))
-                using (var closeFill = new SolidBrush(Color.FromArgb(110, 255, 255, 255)))
+                using (var lockFill = new SolidBrush(Color.FromArgb(44, 52, 170, 220)))
+                using (var lockText = new SolidBrush(Color.FromArgb(230, 134, 218, 248)))
+                using (var closeFill = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+                using (var closePen = new Pen(Color.FromArgb(196, 228, 228, 232), Math.Max(1.1f, 1.35f * scale)))
                 using (var font = new Font("Microsoft YaHei", 11.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var fmt = new StringFormat())
+                using (var hintFont = new Font("Microsoft YaHei", 10.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var hintBrush = new SolidBrush(Color.FromArgb(92, 255, 255, 255)))
+                using (var fmt = new StringFormat(StringFormat.GenericTypographic))
                 {
                     fmt.Alignment = StringAlignment.Center;
                     fmt.LineAlignment = StringAlignment.Center;
+                    fmt.FormatFlags |= StringFormatFlags.NoClip;
 
                     using (GraphicsPath lp = CreateRoundRect(_lockBtnRect, ScalePx(6)))
                     {
-                        g.FillPath(btnFill, lp);
+                        g.FillPath(lockFill, lp);
                     }
-                    g.DrawString("锁定", font, Brushes.White, _lockBtnRect, fmt);
+                    g.DrawString("锁定", font, lockText, _lockBtnRect, fmt);
 
                     using (GraphicsPath cp = CreateRoundRect(_closeBtnRect, ScalePx(6)))
                     {
                         g.FillPath(closeFill, cp);
                     }
-                    g.DrawString("×", font, Brushes.White, _closeBtnRect, fmt);
+                    // Crisp vector cross centered inside close chip.
+                    closePen.StartCap = LineCap.Round;
+                    closePen.EndCap = LineCap.Round;
+                    float cx = _closeBtnRect.X + _closeBtnRect.Width * 0.5f;
+                    float cy = _closeBtnRect.Y + _closeBtnRect.Height * 0.5f;
+                    float half = 3.5f * scale;
+                    g.DrawLine(closePen, cx - half, cy - half, cx + half, cy + half);
+                    g.DrawLine(closePen, cx + half, cy - half, cx - half, cy + half);
 
-                    using (var hintBrush = new SolidBrush(Color.FromArgb(190, 228, 228, 231)))
-                    using (var leftFmt = new StringFormat())
+                    using (var rightFmt = new StringFormat(StringFormat.GenericTypographic))
                     {
-                        leftFmt.Alignment = StringAlignment.Near;
-                        leftFmt.LineAlignment = StringAlignment.Center;
-                        g.DrawString("拖动调整位置 · 右键或 Esc 锁回穿透", font, hintBrush,
-                            new Rectangle(ScalePx(12), topY, Math.Max(80, _lockBtnRect.Left - ScalePx(18)), btnH), leftFmt);
+                        rightFmt.Alignment = StringAlignment.Far;
+                        rightFmt.LineAlignment = StringAlignment.Far;
+                        rightFmt.FormatFlags |= StringFormatFlags.NoClip;
+                        g.DrawString("右键或 Esc 锁回穿透", hintFont, hintBrush,
+                            new RectangleF(ScalePx(14), h - ScalePx(22), w - ScalePx(26), ScalePx(14)), rightFmt);
                     }
                 }
 

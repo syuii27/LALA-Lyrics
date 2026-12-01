@@ -8,24 +8,24 @@
 
 ## 当前状态
 
-阶段 2B 纯透明桌面歌词已在 Edge 实机跑通，并按用户实机截图完成透明文字渲染质感重做与右下角胶囊间距优化；35/35 离线单测、19 产物构建与新版 `lyrics-overlay.exe` 实测全部通过，待用户在 Edge 实机复核新版观感。
+已修复原生透明歌词在 `Yu Gothic` 下的顶部截断缺陷，并重做解锁拖动界面的极简暗色玻璃外观；35/35 离线测试、视觉预览校验与工作区 `dist/native/lyrics-overlay.exe` 重编全部通过，等待用户在 Edge 实机复核并确认字体策略。
 
 ## 最近完成
 
-- 修复实机截图暴露的两项观感问题（`src/native/lyrics-overlay.cs`、`src/display/loader.ts`）：
-  - **透明歌词文字重做**：针对旧版文字发灰发糊、粗黑卡通描边与双语行距过宽的三个根因，将 GDI+ 渲染模式由未微调 `AntiAlias` 改为灰度像素网格微调 `TextRenderingHint.AntiAliasGridFit`（配合 0.76 gamma 查找表保住中文细笔画亮度、零 ClearType 彩边）；彻底移除粗黑硬膨胀描边，改为“居中柔和贴边暗晕 + 下移宽幅环境柔影”双层电影字幕级阴影，在深色壁纸、纯黑与纯白背景均自然清晰；收紧原文与译文垂直排版为紧凑 4 DIP 句距。
-  - **右下角胶囊间距放宽**：将 `.pill` 高度微调为 `36px`、`gap: 4px`、`.seg` 左右内边距增至 `12px`、分割线加 `margin: 0 2px` 并微调 `letter-spacing: 0.03em`，让“歌词”与“透明”（及激活态“拖动 / 译 / 关闭”）之间自然舒展不拥挤。
+- 修复透明桌面歌词顶部截断并重做解锁拖动界面（`src/native/lyrics-overlay.cs`）：
+  - **修复顶部截断**：`Yu Gothic` 在 GDI+ 下的行高内边距远大于常规 `1.24×fontSize`，导致旧版布局盒切掉字形上沿。现将默认逻辑高度略增至 `124 DIP`，改用 `StringFormat.GenericTypographic` 加 `NoWrap | NoClip` 与基于字体真实 `GetCellAscent`/`GetEmHeight` 的 `DrawCenteredVisualLine` 视觉中心对齐，确保所有字体上下沿零截断且双语行距保持紧凑。
+  - **重做解锁拖动界面**：去掉此前刺眼的蓝青调试线框、不透明大块按钮与左上角长提示；改为贴近 Apple Music 底部悬浮条的半透明暗色圆角底板（16 DIP 圆角 + 极细浅白描边）、顶部居中极简拖动手柄条、右上角无边框半透明“锁定”与矢量居中 `×` 按钮，以及右下角低存在感“右键或 Esc 锁回穿透”微提示。
 - 已验证：
-  - 本机视觉预览图在深蓝壁纸、纯白 `#FFFFFF`、纯黑 `#101014` 三种背景下逐帧目测确认：原文纯白通透、译文清晰不发灰、无粗黑贴纸边、白底可读性良好且行距紧凑。
-  - `npm.cmd test`：35/35 离线测试通过；`npm.cmd run build` 生成 19 个扩展产物（保留 `dist/native/`）；`dist/display/loader.js` 通过 `node --check`。
-  - 新版 `lyrics-overlay.cs` 编译与协议实测通过（`25.5 KB`、`PrivateMemorySize64 = 16.94 MB`、`HeavyOrGpu = NONE`、`close` 后 `30 ms` 退出码 `0`），并已同步重编 `dist/native/lyrics-overlay.exe`（未改动注册表）。
+  - 本机视觉预览图实渲染 `あの子の心象は読めますか / 能解读那个孩子心情吗`（解锁拖动框与纯透明态）目视确认：顶部零截断、视觉居中、解锁框简洁克制。
+  - `npm.cmd test`：35/35 离线单测全部通过。
+  - 新版 `lyrics-overlay.cs` 编译与协议基准通过（`26.5 KB`、`PrivateMemorySize64 = 17.05 MB`、`HeavyOrGpu = NONE`、`close` 后 `12 ms` 退出码 `0`），并已同步重编工作区 `dist/native/lyrics-overlay.exe`（未改动注册表）。
 - 未验证：
-  - Edge 实机刷新扩展与重新开启“透明”后的真实屏幕观感与胶囊间距手感，待用户实机确认。
+  - Edge 实机关闭再重开“透明”后的真实桌面观感与拖动锁定体验。
 
 ## 下一步
 
-1. 用户在 Edge `edge://extensions/` 刷新 `dist/` 并重新点击“透明”复核新版文字质感与胶囊间距（因 `dist/native/lyrics-overlay.exe` 已同步重编，无需重跑注册脚本）。
-2. 如透明质感与交互均满意，阶段 2B 即可收口；后续按需再决定是否启用 2A 纯 C++ 极致低内存替换。
+1. 用户在 Apple Music 页面点击关闭再重开“透明”复核修复后的零截断效果与新版解锁拖动框（因 `dist/native/lyrics-overlay.exe` 已更新，无需重跑安装脚本或刷新扩展）。
+2. 根据用户对字体方案的确认（保持全 Windows 预装 `Yu Gothic / Microsoft YaHei`，还是采用零依赖系统字体回退栈优先匹配本机已有的现代黑体如 `Noto Sans JP / Noto Sans SC` 或苹果字体并自动回退系统自带字体），按需做最后一步统一微调。
 
 ## 阻塞项
 
