@@ -50,7 +50,6 @@ test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready fr
     warn: '',
     lang: 'ja',
     paused: false,
-    hasTranslation: true,
     showTrans: true,
     x: 420,
     y: 881,

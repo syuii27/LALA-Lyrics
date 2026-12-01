@@ -16,16 +16,7 @@ export interface NativeOverlayFrameMessage {
   warn: string;
   lang: LyricsLanguage;
   paused: boolean;
-  hasTranslation: boolean;
   showTrans: boolean;
-  x?: number;
-  y?: number;
-}
-
-export interface NativeOverlayControlMessage {
-  type: 'control';
-  unlocked?: boolean;
-  showTrans?: boolean;
   x?: number;
   y?: number;
 }
@@ -57,7 +48,6 @@ export function buildNativeOverlayFrame(
     warn: view.versionWarning ? options.warnText : '',
     lang: isReady ? view.lyricsLang : 'other',
     paused: view.mode !== 'idle' && !view.isPlaying,
-    hasTranslation: isReady && view.hasTranslation,
     showTrans: options.showTrans,
   };
 
@@ -90,7 +80,6 @@ export function areNativeFramesEqual(
     a.warn === b.warn &&
     a.lang === b.lang &&
     a.paused === b.paused &&
-    a.hasTranslation === b.hasTranslation &&
     a.showTrans === b.showTrans &&
     a.x === b.x &&
     a.y === b.y
