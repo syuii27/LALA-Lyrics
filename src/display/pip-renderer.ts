@@ -43,13 +43,12 @@ const PIP_STYLES = `
     );
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.16s ease 0.1s;
+    transition: opacity 0.16s ease;
   }
-  body:hover .hover-bar,
-  body:has(.trans-btn:focus-visible) .hover-bar {
+  .shell.is-hovered .hover-bar,
+  .shell:has(.trans-btn:focus-visible) .hover-bar {
     opacity: 1;
     pointer-events: auto;
-    transition-delay: 0.08s;
   }
   .meta {
     min-width: 0;
@@ -106,8 +105,8 @@ const PIP_STYLES = `
     color: #fde68a;
     transition: opacity 0.14s ease;
   }
-  body:hover .warn-pill,
-  body:has(.trans-btn:focus-visible) .warn-pill {
+  .shell.is-hovered .warn-pill,
+  .shell:has(.trans-btn:focus-visible) .warn-pill {
     opacity: 0;
     pointer-events: none;
   }
@@ -306,12 +305,58 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   shell.append(hoverBar, warnPill, pausedPill, stage);
   doc.body.appendChild(shell);
 
+  const HOVER_AUTO_HIDE_MS = 2200;
+  const HOVER_MOVE_THROTTLE_MS = 200;
   let showTranslation = true;
   let activeLineAnim: Animation | null = null;
+  let hoverHideTimerId: number | null = null;
+  let lastPointerMoveAtMs = 0;
   const reducedMotionQuery =
     typeof pipWindow.matchMedia === 'function'
       ? pipWindow.matchMedia('(prefers-reduced-motion: reduce)')
       : null;
+
+  function clearHoverTimer() {
+    if (hoverHideTimerId !== null) {
+      pipWindow.clearTimeout(hoverHideTimerId);
+      hoverHideTimerId = null;
+    }
+  }
+
+  function hideHoverBar() {
+    clearHoverTimer();
+    shell.classList.remove('is-hovered');
+  }
+
+  function showHoverBar() {
+    shell.classList.add('is-hovered');
+    clearHoverTimer();
+    hoverHideTimerId = pipWindow.setTimeout(() => {
+      hoverHideTimerId = null;
+      shell.classList.remove('is-hovered');
+    }, HOVER_AUTO_HIDE_MS);
+  }
+
+  function onPointerEnter() {
+    lastPointerMoveAtMs = performance.now();
+    showHoverBar();
+  }
+
+  function onPointerMove() {
+    const now = performance.now();
+    if (shell.classList.contains('is-hovered') && now - lastPointerMoveAtMs < HOVER_MOVE_THROTTLE_MS) {
+      return;
+    }
+    lastPointerMoveAtMs = now;
+    showHoverBar();
+  }
+
+  function onPointerOut(ev: PointerEvent) {
+    // On Windows Document PiP, fast exits into OS chrome or other windows can miss pointerleave/CSS :hover.
+    if (ev.relatedTarget === null) {
+      hideHoverBar();
+    }
+  }
 
   function onToggleTranslation() {
     showTranslation = !showTranslation;
@@ -323,6 +368,12 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
     transBtn.blur();
   }
 
+  const rootEl = doc.documentElement;
+  rootEl.addEventListener('pointerenter', onPointerEnter);
+  rootEl.addEventListener('pointermove', onPointerMove);
+  rootEl.addEventListener('pointerleave', hideHoverBar);
+  rootEl.addEventListener('pointerout', onPointerOut);
+  pipWindow.addEventListener('blur', hideHoverBar);
   transBtn.addEventListener('click', onToggleTranslation);
 
   let lastMode = '';
@@ -469,8 +520,14 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       }
     },
     destroy() {
+      clearHoverTimer();
       activeLineAnim?.cancel();
       activeLineAnim = null;
+      rootEl.removeEventListener('pointerenter', onPointerEnter);
+      rootEl.removeEventListener('pointermove', onPointerMove);
+      rootEl.removeEventListener('pointerleave', hideHoverBar);
+      rootEl.removeEventListener('pointerout', onPointerOut);
+      pipWindow.removeEventListener('blur', hideHoverBar);
       transBtn.removeEventListener('click', onToggleTranslation);
       if (!pipWindow.closed) {
         pipWindow.close();
