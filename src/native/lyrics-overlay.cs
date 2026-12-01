@@ -796,7 +796,8 @@ namespace AmLyricsNativeOverlay
             _bufWidth = Math.Max(280, w);
             _bufHeight = Math.Max(80, h);
             _winX = workArea.Left + (workW - _bufWidth) / 2;
-            _winY = workArea.Bottom - _bufHeight - ScalePx(24);
+            int maxTop = Math.Max(workArea.Top, workArea.Bottom - _bufHeight);
+            _winY = Clamp(workArea.Top + ScalePx(24), workArea.Top, maxTop);
         }
 
         private void ClampPositionToWorkArea(Native.RECT workArea)
@@ -1431,10 +1432,8 @@ namespace AmLyricsNativeOverlay
                             Font f2 = PickFittingFont(g, line2, "Microsoft YaHei", baseTransPx, minTransPx, FontStyle.Regular, contentW);
 
                             float centerSpacing = f1.Size * 0.56f + f2.Size * 0.54f + ScalePx(9);
-                            // Keep lyrics centered cleanly between top grab bar and bottom-right hint when unlocked.
-                            float midY = _state.Unlocked
-                                ? h * 0.5f + ScalePx(2)
-                                : (h + (hasWarn ? ScalePx(6) : 0)) * 0.5f;
+                            // Keep vertical text anchors invariant across locked/unlocked toggles so lyrics never jump.
+                            float midY = h * 0.5f;
                             float line1CenterY = midY - centerSpacing * 0.46f;
                             float line2CenterY = line1CenterY + centerSpacing;
                             splitY = (int)Math.Round((line1CenterY + line2CenterY) * 0.5f);
@@ -1445,7 +1444,7 @@ namespace AmLyricsNativeOverlay
                         else
                         {
                             splitY = h;
-                            float centerY = _state.Unlocked ? h * 0.5f + ScalePx(3) : h * 0.5f;
+                            float centerY = h * 0.5f;
                             DrawCenteredVisualLine(g, line1, f1, padX, contentW, centerY);
                         }
                     }
