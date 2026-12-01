@@ -8,24 +8,23 @@
 
 ## 当前状态
 
-已完成纯扩展阶段 1（Document PiP 极简优化与基于实机截图的视觉微调），33/33 本地离线测试与 17 产物构建校验通过；用户已确认阶段 2 下一步采用方案 2B（系统内置 `csc.exe` + 零托盘 Edge Native Messaging，2A 纯 C++ 作为后续可选省内存替代项）。
+已完成纯扩展阶段 1（Document PiP 极简双语单行条与蓝青主题点缀），33/33 本地离线测试与 17 产物构建校验通过；待用户在 Edge 实机复核观感后，推进阶段 2（方案 2B 纯透明与鼠标穿透桌面歌词）。
 
 ## 最近完成
 
-- 基于 Edge 实机截图完成 Document PiP 与入口按钮视觉微调（`src/display/loader.ts`、`src/display/pip-renderer.ts`）：
-  - 页面右下角入口按钮微调至 `height: 34px; bottom: 22px; right: 18px`，底色对齐 Apple Music 底部悬浮播放条中性深灰，激活态状态点改为 Apple Music 暖红 `#fa2d48`。
-  - 修复短窗口下 `11.2vh` 压扁字号以及 `Yu Gothic UI` 窄体字距过挤的问题：日文字体改为标准宽度的 `Yu Gothic` / `Meiryo`，字号改按宽度自然缩放（`clamp(18px, 4.4vw, 24px)` / `clamp(14px, 3.3vw, 18px)`），行距与句间距简化为固定自然值（`line-height: 1.42–1.45`、`gap: 6px`、`letter-spacing: 0.02em`）。
-  - 统一为 Apple Music 中性暗色单色层级（`#1c1c1e` 与 Edge 暗色 PiP 标题栏自然衔接，原文 95% 白、译文 68% 白，去掉突兀浅蓝）；“译”按钮改为无边框极简浅底切换块。
+- 按用户反馈完成 Document PiP 精简与主题色对齐（`src/display/loader.ts`、`src/display/pip-renderer.ts`）：
+  - 直接删除 PiP 渲染层中的上下句 DOM、样式与高度断点逻辑（保留核心 `sync-engine.ts` 的 `nextLine` 供按句调度使用），窗口默认尺寸收紧为紧凑双语条 `500×116`（仅当前一句原文 + 一句译文）。
+  - 主题点缀色对齐 Apple Music 网页左侧栏的蓝青色：入口按钮激活状态点改为 `#34aadc`，悬停“译”开关开启态改为无边框极淡蓝青底（`rgba(52, 170, 220, 0.16)` + `#7dd3f5`）。
 - 已验证：
-  - `npm.cmd test`：33/33 离线测试全部通过。
-  - `npm.cmd run build`：构建 17 个文件到 `dist/`；`dist/display/loader.js` 与 `dist/display/pip-renderer.js` 通过 `node --check`。
+  - `npm.cmd test`：33/33 离线单元测试全部通过。
+  - `npm.cmd run build`：构建 17 个文件到 `dist/`；`dist/display/loader.js` 与 `dist/display/pip-renderer.js` 通过 `node --check`，`dist/display/pip-renderer.js` ESM 加载通过。
 - 未验证：
-  - 本次视觉微调在 Edge 实机上的观感（按钮与底部播放条比例、日语/中文实机字号与间距、无边框“译”按钮效果）待用户刷新 `dist/` 复核。
+  - 本次蓝青点缀色与默认 `500×116` 纯两行双语窗在 Edge 实机上的观感（注意：若 Edge 已记忆旧窗口尺寸，手动拉矮一次或重开即可看到矮条效果）。
 
 ## 下一步
 
-1. 用户在 Edge 刷新 `dist/` 复核本次 Document PiP 观感。
-2. 正式启动阶段 2（方案 2B）：先更新 `REQUIREMENTS.md` 与 `DECISIONS.md`（新增 `D-008`），随后在本机做最小纯透明双语窗口 Spike（系统内置 `csc.exe` + `UpdateLayeredWindow` + GDI+ `DrawString` 1-pass 蒙版描边），实测真实内存、CPU 与纯白/纯黑背景可读性后再接入零托盘 Native Messaging 与 `display/session.ts`。
+1. 用户在 Edge 刷新 `dist/` 复核本次蓝青点缀与双语单行条观感。
+2. 正式启动阶段 2（方案 2B）：先更新 `REQUIREMENTS.md` 与 `DECISIONS.md`（新增 `D-008`），随后在本机用系统内置 `csc.exe` 做最小纯透明双语窗口 Spike，实测真实内存、CPU 与白底/黑底可读性后再接入零托盘 Native Messaging 与 `display/session.ts`。
 
 ## 阻塞项
 

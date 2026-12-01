@@ -1,7 +1,7 @@
 (() => {
   const HOST_ELEMENT_ID = 'am-lyrics-pip-launcher-host';
-  const PIP_WIDTH = 480;
-  const PIP_HEIGHT = 184;
+  const PIP_WIDTH = 500;
+  const PIP_HEIGHT = 116;
 
   interface DocumentPictureInPictureApi {
     requestWindow: (options?: {
@@ -80,7 +80,7 @@
       flex-shrink: 0;
     }
     .dot.active {
-      background: #fa2d48;
+      background: #34aadc;
     }
   `;
 

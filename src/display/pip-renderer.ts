@@ -80,15 +80,15 @@ const PIP_STYLES = `
     transition: background 0.14s ease, color 0.14s ease;
   }
   .trans-btn.is-on {
-    background: rgba(255, 255, 255, 0.1);
-    color: rgba(255, 255, 255, 0.88);
+    background: rgba(52, 170, 220, 0.16);
+    color: #7dd3f5;
   }
   .trans-btn:hover {
-    background: rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.14);
     color: #ffffff;
   }
   .trans-btn:focus-visible {
-    outline: 1.5px solid rgba(255, 255, 255, 0.55);
+    outline: 1.5px solid rgba(52, 170, 220, 0.7);
     outline-offset: 1px;
   }
   .warn-pill {
@@ -131,8 +131,7 @@ const PIP_STYLES = `
     justify-content: safe center;
     align-items: center;
     text-align: center;
-    gap: 8px;
-    padding: 12px 18px;
+    padding: 10px 18px;
     min-height: 0;
     overflow: hidden;
     transition: opacity 0.18s ease;
@@ -152,24 +151,6 @@ const PIP_STYLES = `
   }
   :lang(zh-CN) {
     font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
-  }
-  .line-adj {
-    width: 100%;
-    font-size: clamp(12.5px, 2.8vw, 14.5px);
-    line-height: 1.4;
-    letter-spacing: 0.015em;
-    color: rgba(255, 255, 255, 0.48);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-height: 1.4em;
-    flex-shrink: 0;
-  }
-  .line-prev {
-    opacity: 0.68;
-  }
-  .line-next {
-    opacity: 0.9;
   }
   .line-current {
     width: 100%;
@@ -219,20 +200,6 @@ const PIP_STYLES = `
   }
   .hidden {
     display: none !important;
-  }
-  @media (max-height: 145px) {
-    .line-adj {
-      display: none !important;
-    }
-    .stage {
-      padding: 8px 16px;
-    }
-    .hover-bar {
-      padding: 4px 8px 8px 10px;
-    }
-    .meta {
-      font-size: 11.5px;
-    }
   }
   @media (prefers-reduced-motion: reduce) {
     .hover-bar,
@@ -320,9 +287,6 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   const stage = doc.createElement('div');
   stage.className = 'stage';
 
-  const prevEl = doc.createElement('div');
-  prevEl.className = 'line-adj line-prev';
-
   const currentWrap = doc.createElement('div');
   currentWrap.className = 'line-current';
 
@@ -335,13 +299,10 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
 
   currentWrap.append(currOrigEl, currTransEl);
 
-  const nextEl = doc.createElement('div');
-  nextEl.className = 'line-adj line-next';
-
   const statusEl = doc.createElement('div');
   statusEl.className = 'status-box hidden';
 
-  stage.append(prevEl, currentWrap, nextEl, statusEl);
+  stage.append(currentWrap, statusEl);
   shell.append(hoverBar, warnPill, pausedPill, stage);
   doc.body.appendChild(shell);
 
@@ -374,9 +335,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   let lastVersionWarning: string | null = null;
   let lastVersionDiffMs: number | null = null;
   let lastStatusText = '';
-  let lastPrevLine: LrcLine | null = null;
   let lastCurrLine: LrcLine | null = null;
-  let lastNextLine: LrcLine | null = null;
   let hasRenderedOnce = false;
 
   return {
@@ -384,9 +343,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       if (pipWindow.closed) return;
 
       const statusText = formatStatusMessage(view);
-      const prevLine = view.frame?.prevLine ?? null;
       const currLine = view.frame?.currentLine ?? null;
-      const nextLine = view.frame?.nextLine ?? null;
 
       if (
         hasRenderedOnce &&
@@ -400,9 +357,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
         view.versionWarning === lastVersionWarning &&
         view.versionDiffMs === lastVersionDiffMs &&
         statusText === lastStatusText &&
-        prevLine === lastPrevLine &&
-        currLine === lastCurrLine &&
-        nextLine === lastNextLine
+        currLine === lastCurrLine
       ) {
         return;
       }
@@ -430,9 +385,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       lastVersionWarning = view.versionWarning;
       lastVersionDiffMs = view.versionDiffMs;
       lastStatusText = statusText;
-      lastPrevLine = prevLine;
       lastCurrLine = currLine;
-      lastNextLine = nextLine;
 
       if (metaChanged) {
         metaEl.replaceChildren();
@@ -449,10 +402,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       }
 
       if (langChanged) {
-        const htmlLang = toHtmlLang(view.lyricsLang);
-        prevEl.lang = htmlLang;
-        currOrigEl.lang = htmlLang;
-        nextEl.lang = htmlLang;
+        currOrigEl.lang = toHtmlLang(view.lyricsLang);
       }
 
       if (view.versionWarning) {
@@ -472,13 +422,9 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       stage.classList.toggle('is-paused', view.mode === 'ready' && !view.isPlaying);
 
       if (view.mode !== 'ready' || !view.frame) {
-        prevEl.textContent = '';
         currOrigEl.textContent = '';
         currTransEl.textContent = '';
-        nextEl.textContent = '';
-        prevEl.classList.add('hidden');
         currentWrap.classList.add('hidden');
-        nextEl.classList.add('hidden');
         statusEl.textContent = statusText;
         statusEl.classList.remove('hidden');
         return;
@@ -486,12 +432,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
 
       statusEl.textContent = '';
       statusEl.classList.add('hidden');
-      prevEl.classList.remove('hidden');
       currentWrap.classList.remove('hidden');
-      nextEl.classList.remove('hidden');
-
-      prevEl.textContent = prevLine?.text ?? '';
-      nextEl.textContent = nextLine?.text ?? '';
 
       if (currLine) {
         currOrigEl.textContent = currLine.text;
