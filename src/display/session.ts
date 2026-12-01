@@ -53,7 +53,7 @@ function findPreferredAudioElement(targetMkTimeSec: number | null): HTMLAudioEle
 
 /**
  * Renderer-agnostic, event-driven playback sync session on the Apple Music page.
- * Shared by Document PiP and any future native transparent display renderer (D-004).
+ * Shared by Document PiP and the optional native transparent overlay (D-004, D-008).
  */
 export function createDisplaySession(
   renderer: LyricsRenderer,

@@ -53,6 +53,7 @@
         "core/sync-engine.js",
         "core/native-protocol.js",
         "display/session.js",
+        "display/status-text.js",
         "display/pip-renderer.js",
         "display/pip-controller.js",
         "display/native-renderer.js"

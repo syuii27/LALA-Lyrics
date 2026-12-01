@@ -53,7 +53,7 @@
 ### D-005：采用零本地持久化与无状态纯自动架构，关闭手动配置
 
 - 日期：2026-11-30
-- 状态：生效（替代 D-002 及早期 REQUIREMENTS.md 中的本地 LRC 与持久化兜底要求）
+- 状态：生效（替代 D-002 及早期 REQUIREMENTS.md 中的本地 LRC 与持久化兜底要求；与可选原生模式一次性 HKCU 安装足迹的边界见 D-008）
 - 决定：关闭全部本地持久化与手动曲目配置（不做手动绑定、手动搜索覆盖、本地 LRC 导入、持久化偏移与 JSON 导出导入）；扩展全程零本地落盘（不写入 chrome.storage.local 或 IndexedDB），仅使用浏览器会话级内存缓存 chrome.storage.session 避免同会话重复请求并抵御 MV3 Service Worker 休眠。覆盖率与质量问题通过确定性自动流水线提升（MVP 先做同歌 Top-3 候选歌词质量自动优选与标准 [offset:] 标签解析；后续按需扩展非日区补名、第二公共源自动回退及跨源原文时间轴锚点对齐）。
 - 理由与依据：用户明确无意开启跨设备同步功能，任何只在单机生效的本地持久化手动设置都会导致换设备后体验漂移且占用本地空间。四方独立审查同时核实：(a) MV3 Service Worker 闲置约 30 秒会被回收，纯 JS 内存缓存会频繁蒸发，因此必须改用纯 RAM 态且随浏览器关闭清空的 chrome.storage.session；(b) Apple Music 网页音频流受 EME DRM 保护，Web Audio API 仅输出全零静音，无法靠音频波形自动计算偏移。
 - 被放弃的备选及影响：
@@ -90,13 +90,13 @@
 - 状态：生效（替代 D-004 中原预留的 WPF 展示层方向，并界定与 D-005 零运行期落盘的边界）
 - 决定：
   - 在保留纯扩展 Document PiP 作为免注册即用展示层的前提下，新增可选的纯透明（背景 `alpha = 0`，仅歌词不透明）与鼠标全穿透原生桌面歌词展示层，两者共享 `src/display/session.ts` 且运行期互斥。
-  - 原生渲染端（`src/native/lyrics-overlay.cs`）采用方案 2B：纯文本单文件 C#（仅引用 Windows 10/11 预装 `System.Drawing.dll`，绝不引入 WinForms、WPF 或硬件 D3D11/Direct2D-WARP），使用 `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT` 与 `UpdateLayeredWindow`、GDI+ `DrawString`（利用系统 Font Linking 避免中日英混排缺字）加纯 CPU 膨胀描边与盒式柔暗影合成 32bpp 预乘 BGRA，并启用 Per-Monitor V2 DPI 感知。
-  - 通信与生命周期：采用零托盘 Edge Native Messaging（`chrome.runtime.connectNative` 匿名 stdio 管道、GUI 子系统直连 `.exe`），在 `src/manifest.json` 固定 RSA 公钥 `key`（私钥不留存）锁定跨机扩展 ID；提供由用户显式执行的幂等脚本 `scripts/install-native-host.ps1`（用系统内置 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 现场编出 `dist/native/lyrics-overlay.exe` 并写入单条免管理员权限的 `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.amlyrics.desktop_overlay`）与 `scripts/uninstall-native-host.ps1`（彻底清理）。同步仍由扩展侧 `session.ts` 驱动（薄渲染端，每句推一条精简帧 JSON），关窗或断连遇 `stdin` EOF 立即退出进程。
+  - 原生渲染端（`src/native/lyrics-overlay.cs`）采用方案 2B：纯文本单文件 C#（仅引用 Windows 10/11 预装 `System.Drawing.dll`，绝不引入 WinForms、WPF 或硬件 D3D11/Direct2D-WARP），使用 `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT` 与 `UpdateLayeredWindow`、GDI+ `DrawString`（利用系统 Font Linking 避免中日英混排缺字）加纯 CPU 双层柔和暗影（紧贴柔接触影与宽幅环境投影，配 0.76 gamma LUT）合成 32bpp 预乘 BGRA，并启用 Per-Monitor V2 DPI 感知。
+  - 通信与生命周期：采用零托盘 Edge Native Messaging（`chrome.runtime.connectNative` 匿名 stdio 管道、GUI 子系统直连 `.exe`），在 `src/manifest.json` 固定 RSA 公钥 `key`（私钥不留存）锁定跨机扩展 ID；提供由用户显式执行的幂等脚本 `scripts/install-native-host.ps1`（用系统内置 `$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 并支持 32 位回退与 `/codepage:65001` 现场编出 `dist/native/lyrics-overlay.exe`，写入单条免管理员权限的 `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.amlyrics.desktop_overlay`）与 `scripts/uninstall-native-host.ps1`（彻底清理）。同步仍由扩展侧 `session.ts` 驱动（薄渲染端，每句推一条精简帧 JSON），关窗或断连遇 `stdin` EOF 立即退出进程。
   - 零落盘边界：D-005 约束的是运行期用户数据落盘；一次性 `HKCU` 注册与 `dist/native/` 属于操作系统 IPC 安装足迹，原生进程运行期不写配置、缓存或日志，拖动坐标仅经 Native Messaging 暂存于浏览器会话内存 `chrome.storage.session`。
 - 理由与依据：
   - 浏览器内核物理边界：Edge/Chromium 扩展与 Document PiP 无法实现窗口级纯透明露桌面与鼠标穿透，必须在外部引入极薄原生 Win32 窗口。
   - 跨机零外部依赖优先：用户强调工具后续会移至其他全新 Windows 10/11 电脑使用且尽量少偏离纯扩展；方案 2B 编译期与运行期均为零外部安装依赖（无需装 `.NET 10 Runtime`、`VC++ Redistributable`、C++ 编译器、Python 或 WebView2），且本机现场用微软内置 `csc.exe` 编译可显著降低未签名跨机二进制的 Windows Defender 误报。
-  - 本机 Windows 11 (`10.0.26200`) Spike 实测数据（2026-12-01）：编译耗时 `409 ms`，产物体积 `25.0 KB`（`25,600 bytes`），冷启就绪 `121 ms`，渲染双语与解锁框后 `PrivateMemorySize64 = 16.77 MB`（`WorkingSet64 = 26.07 MB`），加载模块中 `d3d11`/`dxgi`/`d2d1`/`d3d10warp`/显卡驱动/WinForms/WPF 均为零（0 MB 显存），1.5 秒空闲 CPU 增量 `0.0 ms`，关闭/EOF 后 `15–24 ms` 退出码 0 干净结束。
+  - 本机 Windows 11 (`10.0.26200`) Spike 实测数据（2026-12-01）：编译耗时 `409 ms`，产物体积 `25.0 KB`（`25,600 bytes`），冷启就绪 `121 ms`，渲染双语与解锁框后 `PrivateMemorySize64 = 16.77 MB`（`WorkingSet64 = 26.07 MB`），加载模块中 `d3d11`/`dxgi`/`d2d1`/`d3d10warp`/显卡驱动/WinForms/WPF 均为零（0 MB 显存），1.5 秒空闲 CPU 增量 `0.0 ms`，关闭/EOF 后 `15–24 ms` 退出码 0 干净结束（完成多屏 DPI 与超长行缩放加固后实测 `30.0 KB`、`PrivateMemorySize64 = 17.6 MB`，仍为 0 GPU/框架 DLL）。
 - 被放弃的备选及影响：
   - 放弃 WPF / WinUI 3 / WebView2 / Electron：内存与框架依赖过重（35–200+ MB）。
   - 放弃硬件 DirectComposition + D3D11 与 Direct2D WIC 软件模式：前者拉入 30–100 MB 显卡驱动 DLL，后者在 Windows 上底层仍拉起 `d2d1.dll` + `d3d10warp.dll` 导致内存与方案 2B 相当却增加大量 COM 代码复杂度。
