@@ -64,8 +64,8 @@ export interface DisplayViewState {
 }
 
 /**
- * Pluggable display layer contract (D-004).
- * MVP implements this via Document PiP; future native overlays can implement the same contract.
+ * Pluggable display layer contract (D-004, D-008).
+ * Shared by Document PiP and the optional native transparent overlay.
  */
 export interface LyricsRenderer {
   render: (view: DisplayViewState) => void;

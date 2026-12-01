@@ -12,7 +12,7 @@
 - src/：扩展与可选原生展示层源码。`manifest.json` 声明 Edge MV3 权限、固定公钥 `key` 与脚本；`core/` 为无 DOM 依赖的纯 TypeScript 核心模块，`collector/` 负责 Apple Music 网页状态采集，`background/` 为 MV3 service worker（含原生展示层 Native Messaging 单例桥），`display/` 为页面入口、渲染器无关同步会话及可插拔展示层（Document PiP 与原生透明桥），`popup/` 为诊断与原生透明歌词控制弹窗，`native/` 为零外部依赖的 Windows 纯 Win32 透明歌词渲染器 C# 源码。
 - scripts/：本地构建与辅助脚本（`build.mjs` 使用 Node 24 内置类型剥离生成 `dist/`，零外部依赖且不触碰系统注册表；`install-native-host.ps1` 与 `uninstall-native-host.ps1` 供用户显式执行，负责用 Windows 内置 `csc.exe` 现场编译 `dist/native/lyrics-overlay.exe` 并增删单条用户级 `HKCU` Native Messaging 注册项；`record-fixtures.mjs` 用于按需重录 22 首离线回归夹具）。
 - tests/：基于 `node:test` 的本地离线回归测试，直接运行 TypeScript 核心模块；`tests/fixtures/singles-22.json` 为公开歌单 `Singles` 全部 22 首的离线接口快照。
-- dist/：构建生成的 Edge 解压缩扩展目录，不进 git，可由 `npm.cmd run build` 重新生成；其中 `dist/native/` 由 `build.mjs` 跳过并保留，供 `scripts/install-native-host.ps1` 按需生成或清理。
+- dist/：构建生成的 Edge 解压缩扩展目录，不进 git，可由 `npm.cmd run build` 重新生成；其中 `dist/native/` 由 `build.mjs` 跳过并保留，由 `scripts/install-native-host.ps1` 与 `scripts/uninstall-native-host.ps1` 按需生成或清理。
 - tmp/：可重新生成的输出，不进 git，可以随时整个删掉。
 
 ## 规则

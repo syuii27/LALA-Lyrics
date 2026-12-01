@@ -656,7 +656,7 @@ async function savePlaybackSnapshot(tabId: number, snapshot: PlaybackSnapshot): 
     ].slice(0, MAX_EVENT_LOG);
   }
 
-  // On-demand matching (1B): only trigger network matching & broadcasts when PiP or native overlay is open.
+  // On-demand matching: only trigger network matching & broadcasts while PiP or native overlay is open.
   const activeDisplayTabs = getActiveDisplayTabIds();
   if (activeDisplayTabs.size > 0) {
     const prevActiveTrackKey = coordinator.getActiveTrackKey();
