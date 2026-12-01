@@ -1,12 +1,13 @@
 {
-  "name": "apple-music-web-lyrics",
+  "name": "lala-lyrics",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Bilingual synced lyrics extension for Apple Music Web on Windows Edge",
+  "description": "LALA - Lightweight Auto Lyrics for Apple Music Web on Windows Edge",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/*.test.ts"
+    "test": "node --test tests/*.test.ts",
+    "package": "node scripts/package-release.mjs"
   },
   "engines": {
     "node": ">=24.0.0"

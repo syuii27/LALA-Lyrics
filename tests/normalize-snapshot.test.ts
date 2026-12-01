@@ -12,14 +12,14 @@ test('extracts catalogId from playParams.catalogId for Apple Music library track
     currentTimeSec: 36,
     durationSec: 238,
     item: {
-      id: 'i.aJG7pOXF3p5PV4a',
+      id: 'i.SAMPLE00000001',
       type: 'song',
       title: 'Beyond the Clouds, Only Me Downwind',
       artistName: 'Yorushika',
       albumName: 'Beyond the Clouds, Only Me Downwind - Single',
       durationInMillis: 238398,
       playParams: {
-        id: 'i.aJG7pOXF3p5PV4a',
+        id: 'i.SAMPLE00000001',
         catalogId: '6817316271',
         isLibrary: true,
         kind: 'song',
@@ -34,7 +34,7 @@ test('extracts catalogId from playParams.catalogId for Apple Music library track
   assert.ok(snap.track);
   assert.equal(snap.track.catalogId, '6817316271');
   assert.equal(snap.track.catalogIdSource, 'playParams.catalogId');
-  assert.equal(snap.track.libraryId, 'i.aJG7pOXF3p5PV4a');
+  assert.equal(snap.track.libraryId, 'i.SAMPLE00000001');
   assert.equal(snap.track.isLibrary, true);
   assert.equal(snap.track.durationMs, 238398);
   assert.equal(snap.track.trackKey, 'catalog:6817316271');

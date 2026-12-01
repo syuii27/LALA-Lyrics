@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Lyrics for Apple Music Web",
+  "name": "LALA - Lyrics for Apple Music Web",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
-  "description": "Bilingual synced lyrics for Apple Music Web on Windows Edge.",
+  "description": "Lightweight Auto Lyrics for Apple Music Web on Windows Edge.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnUnGSDbUVl98ChOoMh6epl2cuf4j0d+AEIRQmFw68L+1xAfcwtRbIzDN4TgMuHmJOwyYdnfn7J/g5YHFvStYwDuqNZxg8bnO8+mIoL9x/+5QzoF16HoNhRSfCVktqSGSpblcosdFVlxuEyCzjLwJMq660GOkK6yrvfQYNeWR7rJYXL8uQKER3x9BsiYryls6NwI8EA19ai62t4u2rj+hcrgWgThvazGHFYRg8lN3pNI84yTS+Vrp8hVj334BCJcspr3pN7e9iOu+GLMwRjVnxisoSb+lWrSnNulaGXY/gUJ/GTMhKxrPNoyZ8ImbfyW1oMKMcV06UbbsUh3PDsbbkQIDAQAB",
   "permissions": [
     "storage",
@@ -20,7 +20,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "Lyrics for Apple Music Web",
+    "default_title": "LALA - Lyrics for Apple Music Web",
     "default_popup": "popup/popup.html"
   },
   "content_scripts": [

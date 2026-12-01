@@ -4,7 +4,7 @@ import { createNeteaseSearchClient } from '../src/core/providers.ts';
 import { stripTitleDecorations } from '../src/core/text-normalize.ts';
 
 /**
- * Reproducible offline fixture recorder for the 22-track "Singles" benchmark playlist.
+ * Reproducible offline fixture recorder for the 22-track cross-script benchmark.
  * Usage (requires network access):
  *   node scripts/record-fixtures.mjs          # incrementally fill missing queries
  *   node scripts/record-fixtures.mjs --fresh  # re-record all queries from scratch
@@ -137,7 +137,6 @@ async function main() {
     JSON.stringify(
       {
         recordedAtIso: new Date().toISOString(),
-        sourcePlaylist: 'https://music.apple.com/cn/playlist/singles/pl.u-LdbqDKdu2r64mvp',
         tracks: SINGLES_22,
         itunesJp,
         neteaseSearch,
