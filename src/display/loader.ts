@@ -58,8 +58,9 @@
       z-index: 2147483640;
       display: inline-flex;
       align-items: center;
-      height: 34px;
-      padding: 0 5px;
+      gap: 4px;
+      height: 36px;
+      padding: 0 6px;
       border-radius: 999px;
       border: 1px solid rgba(255, 255, 255, 0.12);
       background: rgba(32, 32, 36, 0.88);
@@ -67,6 +68,7 @@
       font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
       font-size: 12.5px;
       font-weight: 500;
+      letter-spacing: 0.03em;
       opacity: 0.64;
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
       transition: opacity 0.16s ease, background 0.15s ease;
@@ -82,13 +84,14 @@
       background: transparent;
       color: inherit;
       font: inherit;
-      height: 26px;
-      padding: 0 9px;
+      letter-spacing: inherit;
+      height: 28px;
+      padding: 0 12px;
       border-radius: 999px;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
       white-space: nowrap;
       transition: background 0.14s ease, color 0.14s ease;
     }
@@ -105,7 +108,8 @@
     }
     .sep {
       width: 1px;
-      height: 13px;
+      height: 14px;
+      margin: 0 2px;
       background: rgba(255, 255, 255, 0.14);
       flex-shrink: 0;
     }

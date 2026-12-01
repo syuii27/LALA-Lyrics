@@ -543,15 +543,27 @@ namespace AmLyricsNativeOverlay
 
         private Bitmap _maskBitmap;
         private byte[] _alphaBuf;
-        private byte[] _outlineBuf;
-        private byte[] _shadowTmpBuf;
-        private byte[] _shadowBuf;
-        private bool[] _rowHasAlpha;
+        private byte[] _contactTmpBuf;
+        private byte[] _contactBuf;
+        private byte[] _ambientTmpBuf;
+        private byte[] _ambientBuf;
+        private readonly byte[] _gammaLut = BuildGammaLut(0.76);
 
         private Rectangle _lockBtnRect;
         private Rectangle _closeBtnRect;
 
         private volatile bool _exiting;
+
+        private static byte[] BuildGammaLut(double gamma)
+        {
+            var lut = new byte[256];
+            for (int i = 0; i < 256; i++)
+            {
+                double v = Math.Pow(i / 255.0, gamma);
+                lut[i] = (byte)Clamp((int)Math.Round(v * 255.0), 0, 255);
+            }
+            return lut;
+        }
 
         public int Run()
         {
@@ -718,10 +730,10 @@ namespace AmLyricsNativeOverlay
             _maskBitmap = new Bitmap(_bufWidth, _bufHeight, PixelFormat.Format32bppArgb);
             int pixels = _bufWidth * _bufHeight;
             _alphaBuf = new byte[pixels];
-            _outlineBuf = new byte[pixels];
-            _shadowTmpBuf = new byte[pixels];
-            _shadowBuf = new byte[pixels];
-            _rowHasAlpha = new bool[_bufHeight];
+            _contactTmpBuf = new byte[pixels];
+            _contactBuf = new byte[pixels];
+            _ambientTmpBuf = new byte[pixels];
+            _ambientBuf = new byte[pixels];
         }
 
         private void ReleaseSurfaceBuffers()
@@ -1066,12 +1078,12 @@ namespace AmLyricsNativeOverlay
             int warnStartX = w;
             int warnEndY = 0;
 
-            // Step 1: 1-pass GDI+ DrawString onto transparent mask bitmap (uses Windows Font Linking).
+            // Step 1: 1-pass GDI+ DrawString with hinted grayscale anti-aliasing (sharp CJK stems, zero ClearType fringes).
             using (Graphics g = Graphics.FromImage(_maskBitmap))
             {
                 g.Clear(Color.FromArgb(0, 0, 0, 0));
-                g.TextRenderingHint = TextRenderingHint.AntiAlias;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.SmoothingMode = SmoothingMode.HighQuality;
 
                 using (var fmt = new StringFormat(StringFormatFlags.NoWrap))
                 {
@@ -1079,30 +1091,33 @@ namespace AmLyricsNativeOverlay
                     fmt.LineAlignment = StringAlignment.Center;
                     fmt.Trimming = StringTrimming.EllipsisCharacter;
 
-                    int padX = ScalePx(22);
+                    int padX = ScalePx(24);
                     int contentW = Math.Max(60, w - padX * 2);
 
                     if (!string.IsNullOrEmpty(line1))
                     {
-                        float origPx = (isStatus ? 18.0f : 26.0f) * scale;
+                        float origPx = (isStatus ? 18.0f : 27.0f) * scale;
                         FontStyle origStyle = isStatus ? FontStyle.Regular : FontStyle.Bold;
                         string family = isStatus ? "Microsoft YaHei" : SelectOrigFontFamily(_state.Lang);
 
                         if (!string.IsNullOrEmpty(line2))
                         {
-                            int topY = ScalePx(hasWarn ? 12 : 4);
-                            int topH = (int)Math.Round((h - topY) * 0.56f);
-                            int botH = h - topY - topH;
-                            splitY = topY + topH;
+                            float transPx = 19.5f * scale;
+                            int line1H = (int)Math.Ceiling(origPx * 1.24f);
+                            int line2H = (int)Math.Ceiling(transPx * 1.28f);
+                            int gapPx = ScalePx(4);
+                            int blockH = line1H + gapPx + line2H;
+                            int extraTop = hasWarn ? ScalePx(8) : 0;
+                            int blockTop = Math.Max(extraTop, (h - blockH + extraTop) / 2);
+                            splitY = blockTop + line1H + gapPx / 2;
 
                             using (var f1 = new Font(family, origPx, origStyle, GraphicsUnit.Pixel))
                             {
-                                g.DrawString(line1, f1, Brushes.White, new RectangleF(padX, topY, contentW, topH), fmt);
+                                g.DrawString(line1, f1, Brushes.White, new RectangleF(padX, blockTop, contentW, line1H), fmt);
                             }
-                            float transPx = 19.0f * scale;
                             using (var f2 = new Font("Microsoft YaHei", transPx, FontStyle.Regular, GraphicsUnit.Pixel))
                             {
-                                g.DrawString(line2, f2, Brushes.White, new RectangleF(padX, splitY - ScalePx(2), contentW, botH - ScalePx(4)), fmt);
+                                g.DrawString(line2, f2, Brushes.White, new RectangleF(padX, blockTop + line1H + gapPx, contentW, line2H), fmt);
                             }
                         }
                         else
@@ -1125,16 +1140,15 @@ namespace AmLyricsNativeOverlay
                         {
                             wf.Alignment = StringAlignment.Far;
                             wf.LineAlignment = StringAlignment.Near;
-                            g.DrawString(_state.Warn, fw, Brushes.White, new RectangleF(warnStartX, ScalePx(1), w - warnStartX - ScalePx(10), warnEndY), wf);
+                            g.DrawString(_state.Warn, fw, Brushes.White, new RectangleF(warnStartX, ScalePx(2), w - warnStartX - ScalePx(12), warnEndY), wf);
                         }
                     }
                 }
             }
 
-            // Step 2: Extract alpha mask + bounding box, then compute pure-CPU outline & soft drop shadow.
+            // Step 2: Extract alpha mask + bounding box, then compute two-layer soft cinema-subtitle shadows.
             int minY = h, maxY = -1;
             int minX = w, maxX = -1;
-            Array.Clear(_rowHasAlpha, 0, h);
 
             BitmapData bd = _maskBitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
@@ -1159,7 +1173,6 @@ namespace AmLyricsNativeOverlay
                     }
                     if (any)
                     {
-                        _rowHasAlpha[y] = true;
                         if (y < minY) minY = y;
                         if (y > maxY) maxY = y;
                     }
@@ -1186,116 +1199,50 @@ namespace AmLyricsNativeOverlay
 
             if (maxY >= minY)
             {
-                int outlineR = Math.Max(1, (int)Math.Round(1.8f * scale));
-                int shadowOffY = Math.Max(1, (int)Math.Round(2.0f * scale));
-                int blurR = Math.Max(1, (int)Math.Round(2.2f * scale));
-                int pad = outlineR + blurR + shadowOffY + 1;
+                int contactR = Math.Max(1, (int)Math.Round(1.2f * scale));
+                int ambientR = Math.Max(2, (int)Math.Round(3.8f * scale));
+                int contactOffY = 0;
+                int ambientOffY = Math.Max(1, (int)Math.Round(2.0f * scale));
+                int pad = contactR * 2 + ambientR * 2 + ambientOffY + 2;
 
                 int y0 = Math.Max(0, minY - pad);
                 int y1 = Math.Min(h - 1, maxY + pad);
                 int x0 = Math.Max(0, minX - pad);
                 int x1 = Math.Min(w - 1, maxX + pad);
 
-                // Precompute circular kernel offsets for smooth outline dilation.
-                var kdx = new List<int>();
-                var kdy = new List<int>();
-                int r2 = outlineR * outlineR + outlineR;
-                for (int dy = -outlineR; dy <= outlineR; dy++)
-                {
-                    for (int dx = -outlineR; dx <= outlineR; dx++)
-                    {
-                        if (dx * dx + dy * dy <= r2)
-                        {
-                            kdx.Add(dx);
-                            kdy.Add(dy);
-                        }
-                    }
-                }
-                int kCount = kdx.Count;
+                // Tight soft contact shadow (2-pass separable box blur ≈ smooth Gaussian edge for white-bg contrast).
+                BoxBlurRegion(_alphaBuf, _contactTmpBuf, _contactBuf, w, x0, x1, y0, y1, contactR);
+                BoxBlurRegion(_contactBuf, _contactTmpBuf, _contactBuf, w, x0, x1, y0, y1, contactR);
 
-                // Outline dilation (only inside active bounding box).
-                for (int y = y0; y <= y1; y++)
-                {
-                    int rowOff = y * w;
-                    for (int x = x0; x <= x1; x++)
-                    {
-                        byte m = 0;
-                        for (int ki = 0; ki < kCount; ki++)
-                        {
-                            int ny = y + kdy[ki];
-                            if (ny < minY || ny > maxY || !_rowHasAlpha[ny]) continue;
-                            int nx = x + kdx[ki];
-                            if (nx < minX || nx > maxX) continue;
-                            byte v = _alphaBuf[ny * w + nx];
-                            if (v > m)
-                            {
-                                m = v;
-                                if (m == 255) break;
-                            }
-                        }
-                        _outlineBuf[rowOff + x] = m;
-                    }
-                }
-
-                // Separable box blur on outline mask for soft drop shadow.
-                int div = blurR * 2 + 1;
-                for (int y = y0; y <= y1; y++)
-                {
-                    int rowOff = y * w;
-                    int sum = 0;
-                    for (int dx = -blurR; dx <= blurR; dx++)
-                    {
-                        int sx = Clamp(x0 + dx, x0, x1);
-                        sum += _outlineBuf[rowOff + sx];
-                    }
-                    for (int x = x0; x <= x1; x++)
-                    {
-                        _shadowTmpBuf[rowOff + x] = (byte)(sum / div);
-                        int remX = Clamp(x - blurR, x0, x1);
-                        int addX = Clamp(x + blurR + 1, x0, x1);
-                        sum += _outlineBuf[rowOff + addX] - _outlineBuf[rowOff + remX];
-                    }
-                }
-                for (int x = x0; x <= x1; x++)
-                {
-                    int sum = 0;
-                    for (int dy = -blurR; dy <= blurR; dy++)
-                    {
-                        int sy = Clamp(y0 + dy, y0, y1);
-                        sum += _shadowTmpBuf[sy * w + x];
-                    }
-                    for (int y = y0; y <= y1; y++)
-                    {
-                        _shadowBuf[y * w + x] = (byte)(sum / div);
-                        int remY = Clamp(y - blurR, y0, y1);
-                        int addY = Clamp(y + blurR + 1, y0, y1);
-                        sum += _shadowTmpBuf[addY * w + x] - _shadowTmpBuf[remY * w + x];
-                    }
-                }
+                // Wide soft ambient drop shadow (subtle floating elevation, zero chunky sticker border).
+                BoxBlurRegion(_contactBuf, _ambientTmpBuf, _ambientBuf, w, x0, x1, y0, y1, ambientR);
+                BoxBlurRegion(_ambientBuf, _ambientTmpBuf, _ambientBuf, w, x0, x1, y0, y1, ambientR);
 
                 // Porter-Duff source-over composite in premultiplied BGRA:
-                // base (0 or unlocked drag plate) -> soft shadow -> crisp dark outline -> bright glyph text.
-                float fgDim = _state.Paused && !isStatus ? 0.72f : 1.0f;
+                // base -> wide ambient shadow -> tight soft contact shadow -> luminous bright text.
+                float fgDim = _state.Paused && !isStatus ? 0.70f : 1.0f;
 
                 for (int y = y0; y <= y1; y++)
                 {
                     int rowOff = y * w;
                     bool isTransBand = !isStatus && !string.IsNullOrEmpty(line2) && y >= splitY;
-                    byte fgR = isTransBand ? (byte)228 : (byte)252;
-                    byte fgG = isTransBand ? (byte)236 : (byte)252;
-                    byte fgB = isTransBand ? (byte)245 : (byte)254;
+                    byte fgR = isTransBand ? (byte)238 : (byte)255;
+                    byte fgG = isTransBand ? (byte)242 : (byte)255;
+                    byte fgB = isTransBand ? (byte)248 : (byte)255;
+                    float fgBaseOpacity = isTransBand ? 0.94f : 1.0f;
                     if (isStatus)
                     {
-                        fgR = 235; fgG = 237; fgB = 242;
+                        fgR = 242; fgG = 244; fgB = 248; fgBaseOpacity = 0.95f;
                     }
 
-                    int shSrcY = y - shadowOffY;
+                    int ctSrcY = y - contactOffY;
+                    int amSrcY = y - ambientOffY;
                     for (int x = x0; x <= x1; x++)
                     {
-                        byte saRaw = (shSrcY >= y0 && shSrcY <= y1) ? _shadowBuf[shSrcY * w + x] : (byte)0;
-                        byte oaRaw = _outlineBuf[rowOff + x];
+                        byte amRaw = (amSrcY >= y0 && amSrcY <= y1) ? _ambientBuf[amSrcY * w + x] : (byte)0;
+                        byte ctRaw = (ctSrcY >= y0 && ctSrcY <= y1) ? _contactBuf[ctSrcY * w + x] : (byte)0;
                         byte faRaw = _alphaBuf[rowOff + x];
-                        if (saRaw == 0 && oaRaw == 0 && faRaw == 0) continue;
+                        if (amRaw == 0 && ctRaw == 0 && faRaw == 0) continue;
 
                         int idx = (rowOff + x) * 4;
                         float dstB = dstBase[idx];
@@ -1303,36 +1250,36 @@ namespace AmLyricsNativeOverlay
                         float dstR = dstBase[idx + 2];
                         float dstA = dstBase[idx + 3] / 255.0f;
 
-                        // Layer 1: Soft black drop shadow
-                        if (saRaw > 0)
+                        // Layer 1: Wide soft ambient drop shadow
+                        if (amRaw > 0)
                         {
-                            float a = (saRaw / 255.0f) * 0.50f * fgDim;
+                            float a = Math.Min(1.0f, (amRaw / 255.0f) * 1.45f) * 0.48f * fgDim;
                             float inv = 1.0f - a;
-                            dstB = dstB * inv;
-                            dstG = dstG * inv;
-                            dstR = dstR * inv;
+                            dstB *= inv;
+                            dstG *= inv;
+                            dstR *= inv;
                             dstA = a + dstA * inv;
                         }
 
-                        // Layer 2: Crisp dark outline (#0c0d12)
-                        if (oaRaw > 0)
+                        // Layer 2: Tight centered soft contact halo (keeps white glyphs crisp on pure #FFFFFF)
+                        if (ctRaw > 0)
                         {
-                            float a = (oaRaw / 255.0f) * 0.88f * fgDim;
+                            float a = Math.Min(1.0f, (ctRaw / 255.0f) * 1.85f) * 0.72f * fgDim;
                             float inv = 1.0f - a;
-                            dstB = 18.0f * a + dstB * inv;
-                            dstG = 13.0f * a + dstG * inv;
-                            dstR = 12.0f * a + dstR * inv;
+                            dstB = 10.0f * a + dstB * inv;
+                            dstG = 10.0f * a + dstG * inv;
+                            dstR = 10.0f * a + dstR * inv;
                             dstA = a + dstA * inv;
                         }
 
-                        // Layer 3: Bright glyph foreground
+                        // Layer 3: Crisp luminous glyph foreground (gamma-lifted so thin CJK stems stay pure bright)
                         if (faRaw > 0)
                         {
                             bool isWarnPx = hasWarn && y < warnEndY && x >= warnStartX;
                             byte pxR = isWarnPx ? (byte)253 : fgR;
                             byte pxG = isWarnPx ? (byte)230 : fgG;
                             byte pxB = isWarnPx ? (byte)138 : fgB;
-                            float a = (faRaw / 255.0f) * fgDim;
+                            float a = (_gammaLut[faRaw] / 255.0f) * fgBaseOpacity * fgDim;
                             float inv = 1.0f - a;
                             dstB = pxB * a + dstB * inv;
                             dstG = pxG * a + dstG * inv;
@@ -1462,6 +1409,53 @@ namespace AmLyricsNativeOverlay
             path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
             return path;
+        }
+
+        private static void BoxBlurRegion(
+            byte[] src,
+            byte[] tmp,
+            byte[] dst,
+            int stride,
+            int x0,
+            int x1,
+            int y0,
+            int y1,
+            int radius)
+        {
+            int div = radius * 2 + 1;
+            for (int y = y0; y <= y1; y++)
+            {
+                int rowOff = y * stride;
+                int sum = 0;
+                for (int dx = -radius; dx <= radius; dx++)
+                {
+                    int sx = Clamp(x0 + dx, x0, x1);
+                    sum += src[rowOff + sx];
+                }
+                for (int x = x0; x <= x1; x++)
+                {
+                    tmp[rowOff + x] = (byte)(sum / div);
+                    int remX = Clamp(x - radius, x0, x1);
+                    int addX = Clamp(x + radius + 1, x0, x1);
+                    sum += src[rowOff + addX] - src[rowOff + remX];
+                }
+            }
+            for (int x = x0; x <= x1; x++)
+            {
+                int sum = 0;
+                for (int dy = -radius; dy <= radius; dy++)
+                {
+                    int sy = Clamp(y0 + dy, y0, y1);
+                    sum += tmp[sy * stride + x];
+                }
+                for (int y = y0; y <= y1; y++)
+                {
+                    dst[y * stride + x] = (byte)(sum / div);
+                    int remY = Clamp(y - radius, y0, y1);
+                    int addY = Clamp(y + radius + 1, y0, y1);
+                    sum += tmp[addY * stride + x] - tmp[remY * stride + x];
+                }
+            }
         }
 
         private static int Clamp(int v, int lo, int hi)

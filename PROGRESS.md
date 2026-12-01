@@ -8,30 +8,24 @@
 
 ## 当前状态
 
-已完成阶段 1 全面复核与阶段 2（方案 2B：纯透明鼠标穿透原生桌面歌词 + 零托盘 Edge Native Messaging 集成）全部代码、脚本、单测与文档更新；35/35 离线单测、19 产物构建校验及本机 Windows 11 原生渲染 Spike 实测全部通过，待用户显式运行一次性 `HKCU` 注册脚本并在 Edge 实机验收。
+阶段 2B 纯透明桌面歌词已在 Edge 实机跑通，并按用户实机截图完成透明文字渲染质感重做与右下角胶囊间距优化；35/35 离线单测、19 产物构建与新版 `lyrics-overlay.exe` 实测全部通过，待用户在 Edge 实机复核新版观感。
 
 ## 最近完成
 
-- 阶段 1 全面复核与微修：
-  - 核查阶段 1 累计改动确认无阻塞缺陷，并在 `src/display/pip-renderer.ts` 补齐 `pipWindow` `pagehide` 时的 `clearHoverTimer` 清理。
-- 阶段 2 方案 2B 实现与文档落地：
-  - 决策与需求文档：在 `DECISIONS.md` 追加 `D-008`（固化方案 2B、Spike 实测数据、`D-005` 零运行期落盘边界与 2A 预留退路），同步更新 `REQUIREMENTS.md`、`AGENTS.md` 与 `README.md`。
-  - 原生纯透明渲染端（`src/native/lyrics-overlay.cs`）：纯文本单文件 C#（仅依赖系统预装 `System.Drawing.dll`，零 WinForms/WPF/D2D-WARP），基于 `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 与 `UpdateLayeredWindow`，实现 1-pass GDI+ `DrawString`（系统 Font Linking 防中日英缺字）+ 纯 CPU 圆形膨胀描边与盒式柔暗影、Per-Monitor V2 DPI 感知、解锁半透明定位框（左键拖动、右键/`Esc`/点“锁定”锁回穿透、点 `×` 关闭）及 `stdin` EOF 自动退出。
-  - 协议与跨机安装脚本：`src/core/native-protocol.ts`（纯帧构建与零重复差分，`tests/native-protocol.test.ts` 单测）；`scripts/install-native-host.ps1` 与 `scripts/uninstall-native-host.ps1`（动态由 `manifest.json` 固定公钥推导扩展 ID，用内置 `csc.exe` 现场编至 `dist/native/lyrics-overlay.exe`，写无 BOM UTF-8 清单与单条用户级 `HKCU` 注册项）；`scripts/build.mjs` 跳过 `src/native` 并在重构建时保留 `dist/native/`。
-  - 扩展零托盘集成：`src/manifest.json` 加入 `nativeMessaging` 与固定 RSA 公钥 `key`（推导扩展 ID：`mbbfdejkcoekbfpchmlmpmdhooaacjha`）；`src/background/service-worker.ts` 实现单例 `nativePort`、泛化活跃展示门禁、会话内存暂存拖动坐标 `nativeOverlayPos`、`NATIVE_OPEN/FRAME/CONTROL/CLOSE` 及关页即杀进程；`src/display/native-renderer.ts` 复用 `display/session.ts` 接入；`src/display/loader.ts` 提供统一极简胶囊（`歌词 | 透明` -> 激活态 `拖动 | 译 | 关闭`）；`src/popup/` 在透明窗开启时提供工具栏解锁/切换译文/关闭控制。
+- 修复实机截图暴露的两项观感问题（`src/native/lyrics-overlay.cs`、`src/display/loader.ts`）：
+  - **透明歌词文字重做**：针对旧版文字发灰发糊、粗黑卡通描边与双语行距过宽的三个根因，将 GDI+ 渲染模式由未微调 `AntiAlias` 改为灰度像素网格微调 `TextRenderingHint.AntiAliasGridFit`（配合 0.76 gamma 查找表保住中文细笔画亮度、零 ClearType 彩边）；彻底移除粗黑硬膨胀描边，改为“居中柔和贴边暗晕 + 下移宽幅环境柔影”双层电影字幕级阴影，在深色壁纸、纯黑与纯白背景均自然清晰；收紧原文与译文垂直排版为紧凑 4 DIP 句距。
+  - **右下角胶囊间距放宽**：将 `.pill` 高度微调为 `36px`、`gap: 4px`、`.seg` 左右内边距增至 `12px`、分割线加 `margin: 0 2px` 并微调 `letter-spacing: 0.03em`，让“歌词”与“透明”（及激活态“拖动 / 译 / 关闭”）之间自然舒展不拥挤。
 - 已验证：
-  - 本机 Windows 11 (`10.0.26200`) 原生渲染端 Spike 实测：系统内置 `csc.exe` 编译耗时 `409 ms`、单文件 `25.0 KB`（`25,600 bytes`）；冷启就绪 `121 ms`；全命令协议测试（双语日语+中文、转义引号、版本差、解锁框、锁回、译文开关、`close`）通过；`PrivateMemorySize64 = 16.77 MB`（`WorkingSet64 = 26.07 MB`），加载模块中无任何 D3D/DXGI/D2D/WARP/显卡驱动/WinForms/WPF；1.5 秒空闲 CPU 增量 `0.0 ms`；`stdin` EOF / `close` 后 `15–24 ms` 以退出码 `0` 干净结束。
-  - `npm.cmd test`：35/35 离线单测全部通过（含新增 `native-protocol.test.ts` 与 22 首 Singles 基准）。
-  - `npm.cmd run build`：生成 19 个扩展文件到 `dist/`（无 `.cs` 泄漏，无 `dist/core/types.js`）；17 个 `.js` 文件通过 `node --check`；`dist/manifest.json` 12 处资源引用存在；全部 12 个 ESM 模块在 Node 24 加载通过。
-  - 递归核查 `src/`（含 `src/native/lyrics-overlay.cs`）：零引用 `storage.local`、`storage.sync`、`localStorage`、`indexedDB`、`File.Write`、`StreamWriter` 或 `Registry.`。
-  - PowerShell AST 语法检查 `install-native-host.ps1` 与 `uninstall-native-host.ps1` 均通过，且推导扩展 ID 与 Node 校验一致（`mbbfdejkcoekbfpchmlmpmdhooaacjha`）。
+  - 本机视觉预览图在深蓝壁纸、纯白 `#FFFFFF`、纯黑 `#101014` 三种背景下逐帧目测确认：原文纯白通透、译文清晰不发灰、无粗黑贴纸边、白底可读性良好且行距紧凑。
+  - `npm.cmd test`：35/35 离线测试通过；`npm.cmd run build` 生成 19 个扩展产物（保留 `dist/native/`）；`dist/display/loader.js` 通过 `node --check`。
+  - 新版 `lyrics-overlay.cs` 编译与协议实测通过（`25.5 KB`、`PrivateMemorySize64 = 16.94 MB`、`HeavyOrGpu = NONE`、`close` 后 `30 ms` 退出码 `0`），并已同步重编 `dist/native/lyrics-overlay.exe`（未改动注册表）。
 - 未验证：
-  - 因 `AGENTS.md` 禁止 Agent 擅自修改用户级注册表，本机尚未执行 `scripts\install-native-host.ps1` 写入 `HKCU`，因此 Edge 实机经 `connectNative` 拉起 `lyrics-overlay.exe` 的全链路（含纯白/纯黑屏幕视觉观感、多屏/高 DPI 实际拖动手感、穿透点击、扩展弹窗远程解锁与关页退出）待用户运行安装脚本后实机验收。
+  - Edge 实机刷新扩展与重新开启“透明”后的真实屏幕观感与胶囊间距手感，待用户实机确认。
 
 ## 下一步
 
-1. 用户显式运行 `powershell -ExecutionPolicy Bypass -File scripts\install-native-host.ps1` 编译并注册本机 `HKCU` Native Messaging Host，随后在 `edge://extensions/` 重新加载 `dist/`（因新增固定 `key`，本次重载扩展 ID 会变为固定值 `mbbfdejkcoekbfpchmlmpmdhooaacjha`）。
-2. 在 Apple Music 网页版实机测试“透明”桌面歌词的视觉清晰度（纯白与纯黑背景）、鼠标全穿透、解锁拖动、扩展弹窗控制与关窗退进程表现；若发现视觉或交互微调点再按需收口。
+1. 用户在 Edge `edge://extensions/` 刷新 `dist/` 并重新点击“透明”复核新版文字质感与胶囊间距（因 `dist/native/lyrics-overlay.exe` 已同步重编，无需重跑注册脚本）。
+2. 如透明质感与交互均满意，阶段 2B 即可收口；后续按需再决定是否启用 2A 纯 C++ 极致低内存替换。
 
 ## 阻塞项
 
