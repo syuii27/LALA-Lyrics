@@ -8,27 +8,28 @@
 
 ## 当前状态
 
-已修复原生透明歌词在切换“拖动”与“锁定”时歌词纵向跳动的问题，并将默认停靠位置调整为屏幕上方居中；源码编译与 35/35 离线单测均已通过。由于用户当前正运行旧版 `dist/native/lyrics-overlay.exe` 导致文件占用，本次未强制结束运行中进程，需由用户执行一次安装脚本重编生效。
+已按方案 B 完成原生透明歌词默认布局与锁定态透明度调整（显示器完整高度 `16.5%` 视觉居中、最大宽度收敛在 `56%` 屏宽、锁定态默认 `85%` 不透明度且解锁拖动框仍为 `100%`）；源码编译与 35/35 离线单测均已通过。由于当前用户桌面正运行旧版 `dist/native/lyrics-overlay.exe` 导致文件被占用，未强制终止进程，待用户执行一次安装脚本重编并在游戏/桌面实测反馈。
 
 ## 最近完成
 
-- 修复切换拖动/锁定时歌词上下跳动并调整默认停靠位置（`src/native/lyrics-overlay.cs`、`README.md`）：
-  - **消除纵向跳动**：移除 `RenderAndPresent` 中依据 `_state.Unlocked` 与 `hasWarn` 追加的 `ScalePx(2)`/`ScalePx(3)`/`ScalePx(6)` 纵向偏移，双行与单行模式统一固定 `midY = h * 0.5f` / `centerY = h * 0.5f`；在 `124 DIP` 高度下仍与顶部拖动手柄（`y = 8..11`）、右上角按钮（`y = 7..29`）及右下角提示（`y = 105..119`）保持充足间距，切换解锁/锁定时歌词像素纵坐标完全不变。
-  - **默认上方居中**：`ComputeDefaultPosition` 由底部 `workArea.Bottom - _bufHeight - ScalePx(24)` 改为上方居中 `Clamp(workArea.Top + ScalePx(24), workArea.Top, maxTop)`，并同步更新 `README.md` 说明。
+- 兼顾 1080p 游戏顶部 HUD（CS2/Apex/Valorant）与桌面浏览场景的默认布局与静态微淡（`src/native/lyrics-overlay.cs`）：
+  - **默认位置（完整屏高 16.5% 视觉居中）**：改为通过 `MONITORINFO` 同时读取显示器完整区域 `rcMonitor` 与工作区 `rcWork`，`ComputeDefaultPosition` 以显示器完整高度 `16.5%` 作为歌词视觉中心（1080p 上 `y = 178 px`）并按工作区夹紧。
+  - **宽度上限（56% 屏宽）**：`ComputeTargetSize` 统一约束最大宽度为 `Math.Min(ScalePx(920), Math.Min(workW - ScalePx(32), round(monW * 0.56)))`，供 `ComputeDefaultPosition`、`EnsureSurfaceBuffers` 与 `WM_EXITSIZEMOVE` 共用（1080p 100% 保持 `920 px`，125% 收敛至 `1075 px`）。
+  - **锁定态 85% 不透明度**：在 `UpdateLayeredWindow` 的 `BLENDFUNCTION.SourceConstantAlpha` 中对锁定穿透态应用 `217`（约 `85%`），解锁拖动框保持 `255`（`100%`），由 Windows DWM 合成器直接缩放，零新增 UI 开关与零额外 CPU 像素计算。
 
 ### 验证状态
 
 - 已验证：
-  - 使用本机 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /codepage:65001` 编译 `src/native/lyrics-overlay.cs` 至临时验证产物：退出码 0，产物 `30,720` 字节，无警告无报错。
-  - `npm.cmd test`：35/35 离线单元测试与 22 首 Singles 回归样本全部通过。
+  - 使用本机 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /codepage:65001` 编译 `src/native/lyrics-overlay.cs` 至临时验证产物：退出码 0，产物 `31,232` 字节，无警告无报错。
+  - `npm.cmd test`：35/35 离线单测与 22 首 Singles 回归样本全部通过。
 - 未验证：
-  - 未覆盖写入工作区 `dist/native/lyrics-overlay.exe`（当前进程运行中被系统锁住，未强制结束用户运行中的桌面歌词）。
-  - Edge 实机点击“拖动”/“锁定”零上下位移及新会话默认上方居中位置。
+  - 未覆盖写入工作区 `dist/native/lyrics-overlay.exe`（当前运行中的旧版进程占用该文件，未强制结束用户运行中的桌面歌词）。
+  - 游戏（无边框窗口化）与桌面实机观感（16.5% 高度、56% 宽度、85% 透明度是否合适或需要改多档）。
 
 ## 下一步
 
-1. 用户运行 `powershell -ExecutionPolicy Bypass -File scripts\install-native-host.ps1` 自动结束旧进程并重编 `dist/native/lyrics-overlay.exe`（无需改扩展代码；若当前会话内曾拖动过位置、想立即复核默认上方居中位置，可在 `edge://extensions/` 刷新一次扩展以清空会话记忆坐标）。
-2. 在 Edge 实机点击“透明”确认默认出现在屏幕上方居中，并反复切换“拖动”与“锁定”确认歌词位置纹丝不动。
+1. 用户运行 `powershell -ExecutionPolicy Bypass -File scripts\install-native-host.ps1` 自动停止旧进程并现场重编 `dist/native/lyrics-overlay.exe`（若此前在当前会话拖动过位置，需在 `edge://extensions/` 刷新一次扩展以清空会话记忆坐标，直接按新默认位置打开）。
+2. 在桌面和无边框窗口化游戏中实测 `16.5%` 高度、`56%` 宽度与 `85%` 透明度的观感；若需要针对桌面/游戏切换不同透明度，再按方案 C 扩展弹窗多档切换。
 
 ## 阻塞项
 

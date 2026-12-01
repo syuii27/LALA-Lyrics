@@ -555,6 +555,9 @@ namespace AmLyricsNativeOverlay
     {
         private const int BASE_WIDTH_DIP = 920;
         private const int BASE_HEIGHT_DIP = 124;
+        private const double DEFAULT_CENTER_Y_RATIO = 0.165;
+        private const double MAX_MONITOR_WIDTH_RATIO = 0.56;
+        private const byte LOCKED_OPACITY_ALPHA = 217; // ~85% opacity when click-through locked; 255 when unlocked for dragging.
         private const int MAX_NATIVE_MSG_BYTES = 65536;
 
         private readonly object _queueLock = new object();
@@ -640,7 +643,9 @@ namespace AmLyricsNativeOverlay
                 return 1;
             }
 
-            Native.RECT workArea = GetPrimaryWorkArea();
+            Native.RECT monitorArea;
+            Native.RECT workArea;
+            GetPrimaryMonitorBounds(out monitorArea, out workArea);
 
             int exStyle = Native.WS_EX_LAYERED
                 | Native.WS_EX_TOPMOST
@@ -668,8 +673,8 @@ namespace AmLyricsNativeOverlay
             }
 
             _dpi = ReadWindowDpi(_hwnd);
-            ComputeDefaultPosition(workArea);
-            EnsureSurfaceBuffers(workArea);
+            ComputeDefaultPosition(monitorArea, workArea);
+            EnsureSurfaceBuffers(monitorArea, workArea);
             RenderAndPresent(true);
 
             var readerThread = new Thread(StdinReaderLoop);
@@ -758,29 +763,38 @@ namespace AmLyricsNativeOverlay
             return new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
         }
 
-        private static bool TryGetMonitorWorkArea(IntPtr hMonitor, out Native.RECT workArea)
+        private static bool TryGetMonitorBounds(IntPtr hMonitor, out Native.RECT monitorArea, out Native.RECT workArea)
         {
             if (hMonitor != IntPtr.Zero)
             {
                 var mi = new Native.MONITORINFO { cbSize = (uint)Marshal.SizeOf(typeof(Native.MONITORINFO)) };
                 if (Native.GetMonitorInfo(hMonitor, ref mi))
                 {
+                    monitorArea = mi.rcMonitor;
                     workArea = mi.rcWork;
                     return true;
                 }
             }
             workArea = GetPrimaryWorkArea();
+            monitorArea = workArea;
             return false;
         }
 
-        private Native.RECT GetCurrentMonitorWorkArea()
+        private static void GetPrimaryMonitorBounds(out Native.RECT monitorArea, out Native.RECT workArea)
+        {
+            IntPtr mon = Native.MonitorFromPoint(new Native.POINT { X = 0, Y = 0 }, Native.MONITOR_DEFAULTTOPRIMARY);
+            TryGetMonitorBounds(mon, out monitorArea, out workArea);
+        }
+
+        private void GetCurrentMonitorBounds(out Native.RECT monitorArea, out Native.RECT workArea)
         {
             IntPtr mon = _hwnd != IntPtr.Zero
                 ? Native.MonitorFromWindow(_hwnd, Native.MONITOR_DEFAULTTONEAREST)
                 : IntPtr.Zero;
-            Native.RECT rc;
-            TryGetMonitorWorkArea(mon, out rc);
-            return rc;
+            if (!TryGetMonitorBounds(mon, out monitorArea, out workArea))
+            {
+                GetPrimaryMonitorBounds(out monitorArea, out workArea);
+            }
         }
 
         private int ScalePx(int dip)
@@ -788,16 +802,25 @@ namespace AmLyricsNativeOverlay
             return Math.Max(1, (int)Math.Round(dip * (_dpi / 96.0)));
         }
 
-        private void ComputeDefaultPosition(Native.RECT workArea)
+        private void ComputeTargetSize(Native.RECT monitorArea, Native.RECT workArea, out int targetW, out int targetH)
         {
+            int monW = Math.Max(320, monitorArea.Right - monitorArea.Left);
             int workW = Math.Max(320, workArea.Right - workArea.Left);
-            int w = Math.Min(ScalePx(BASE_WIDTH_DIP), workW - ScalePx(32));
-            int h = ScalePx(BASE_HEIGHT_DIP);
-            _bufWidth = Math.Max(280, w);
-            _bufHeight = Math.Max(80, h);
-            _winX = workArea.Left + (workW - _bufWidth) / 2;
-            int maxTop = Math.Max(workArea.Top, workArea.Bottom - _bufHeight);
-            _winY = Clamp(workArea.Top + ScalePx(24), workArea.Top, maxTop);
+            int maxRatioW = (int)Math.Round(monW * MAX_MONITOR_WIDTH_RATIO);
+            int maxW = Math.Min(ScalePx(BASE_WIDTH_DIP), Math.Min(workW - ScalePx(32), maxRatioW));
+            targetW = Math.Max(280, maxW);
+            targetH = Math.Max(80, ScalePx(BASE_HEIGHT_DIP));
+        }
+
+        private void ComputeDefaultPosition(Native.RECT monitorArea, Native.RECT workArea)
+        {
+            ComputeTargetSize(monitorArea, workArea, out _bufWidth, out _bufHeight);
+            int monW = Math.Max(320, monitorArea.Right - monitorArea.Left);
+            int monH = Math.Max(240, monitorArea.Bottom - monitorArea.Top);
+            _winX = monitorArea.Left + (monW - _bufWidth) / 2;
+            int targetCenterY = monitorArea.Top + (int)Math.Round(monH * DEFAULT_CENTER_Y_RATIO);
+            _winY = targetCenterY - _bufHeight / 2;
+            ClampPositionToWorkArea(workArea);
         }
 
         private void ClampPositionToWorkArea(Native.RECT workArea)
@@ -835,11 +858,10 @@ namespace AmLyricsNativeOverlay
             return created;
         }
 
-        private void EnsureSurfaceBuffers(Native.RECT workArea)
+        private void EnsureSurfaceBuffers(Native.RECT monitorArea, Native.RECT workArea)
         {
-            int workW = Math.Max(320, workArea.Right - workArea.Left);
-            int targetW = Math.Max(280, Math.Min(ScalePx(BASE_WIDTH_DIP), workW - ScalePx(32)));
-            int targetH = Math.Max(80, ScalePx(BASE_HEIGHT_DIP));
+            int targetW, targetH;
+            ComputeTargetSize(monitorArea, workArea, out targetW, out targetH);
 
             if (_dibBitmap != IntPtr.Zero && _bufWidth == targetW && _bufHeight == targetH)
             {
@@ -1113,8 +1135,8 @@ namespace AmLyricsNativeOverlay
             {
                 return false;
             }
-            Native.RECT monWork;
-            if (!TryGetMonitorWorkArea(mon, out monWork))
+            Native.RECT monArea, monWork;
+            if (!TryGetMonitorBounds(mon, out monArea, out monWork))
             {
                 return false;
             }
@@ -1124,7 +1146,7 @@ namespace AmLyricsNativeOverlay
                 _dpi = targetDpi;
                 ClearFontCache();
             }
-            EnsureSurfaceBuffers(monWork);
+            EnsureSurfaceBuffers(monArea, monWork);
             _winX = x;
             _winY = y;
             ClampPositionToWorkArea(monWork);
@@ -1134,18 +1156,18 @@ namespace AmLyricsNativeOverlay
         private void HandleDisplayChange()
         {
             IntPtr mon = Native.MonitorFromWindow(_hwnd, Native.MONITOR_DEFAULTTONULL);
-            Native.RECT workArea;
-            if (mon == IntPtr.Zero || !TryGetMonitorWorkArea(mon, out workArea))
+            Native.RECT monArea, workArea;
+            if (mon == IntPtr.Zero || !TryGetMonitorBounds(mon, out monArea, out workArea))
             {
-                workArea = GetPrimaryWorkArea();
+                GetPrimaryMonitorBounds(out monArea, out workArea);
                 int primaryDpi = ReadMonitorDpi(Native.MonitorFromPoint(new Native.POINT { X = workArea.Left + 1, Y = workArea.Top + 1 }, Native.MONITOR_DEFAULTTOPRIMARY));
                 if (primaryDpi != _dpi)
                 {
                     _dpi = primaryDpi;
                     ClearFontCache();
                 }
-                ComputeDefaultPosition(workArea);
-                EnsureSurfaceBuffers(workArea);
+                ComputeDefaultPosition(monArea, workArea);
+                EnsureSurfaceBuffers(monArea, workArea);
                 RenderAndPresent(true);
                 return;
             }
@@ -1156,7 +1178,7 @@ namespace AmLyricsNativeOverlay
                 _dpi = targetDpi;
                 ClearFontCache();
             }
-            EnsureSurfaceBuffers(workArea);
+            EnsureSurfaceBuffers(monArea, workArea);
             ClampPositionToWorkArea(workArea);
             RenderAndPresent(true);
         }
@@ -1214,8 +1236,9 @@ namespace AmLyricsNativeOverlay
                             Native.RECT suggested = (Native.RECT)Marshal.PtrToStructure(lParam, typeof(Native.RECT));
                             _winX = suggested.Left;
                             _winY = suggested.Top;
-                            Native.RECT monWork = GetCurrentMonitorWorkArea();
-                            EnsureSurfaceBuffers(monWork);
+                            Native.RECT monArea, monWork;
+                            GetCurrentMonitorBounds(out monArea, out monWork);
+                            EnsureSurfaceBuffers(monArea, monWork);
                             if (!_isDragging)
                             {
                                 ClampPositionToWorkArea(monWork);
@@ -1251,11 +1274,14 @@ namespace AmLyricsNativeOverlay
                         {
                             _winX = rc.Left;
                             _winY = rc.Top;
-                            Native.RECT monWork = GetCurrentMonitorWorkArea();
+                            Native.RECT monArea, monWork;
+                            GetCurrentMonitorBounds(out monArea, out monWork);
+                            int prevW = _bufWidth;
                             int prevX = _winX;
                             int prevY = _winY;
+                            EnsureSurfaceBuffers(monArea, monWork);
                             ClampPositionToWorkArea(monWork);
-                            if (_winX != prevX || _winY != prevY)
+                            if (_bufWidth != prevW || _winX != prevX || _winY != prevY)
                             {
                                 RenderAndPresent(true);
                             }
@@ -1614,7 +1640,7 @@ namespace AmLyricsNativeOverlay
                     {
                         BlendOp = Native.AC_SRC_OVER,
                         BlendFlags = 0,
-                        SourceConstantAlpha = 255,
+                        SourceConstantAlpha = _state.Unlocked ? (byte)255 : LOCKED_OPACITY_ALPHA,
                         AlphaFormat = Native.AC_SRC_ALPHA
                     };
                     if (updatePosition && !_isDragging)
