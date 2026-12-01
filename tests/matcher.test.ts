@@ -13,6 +13,7 @@ import { matchTrack, rankCandidates } from '../src/core/matcher.ts';
 import {
   detectVersionPenalty,
   diceSimilarity,
+  hasCrossScriptTitles,
   normalizeText,
   splitArtists,
   stripAlbumDecorations,
@@ -79,11 +80,16 @@ function makeCandidate(overrides: Partial<NeteaseSongCandidate>): NeteaseSongCan
 test('text normalization preserves normal words, strips decorations, splits artists including commas, and guards single chars', () => {
   assert.equal(stripTitleDecorations('砂の惑星 feat.初音ミク'), '砂の惑星');
   assert.equal(stripTitleDecorations('Re:Re: (Single ver.)'), 'Re:Re:');
+  assert.equal(stripTitleDecorations('Song (Live)'), 'Song');
+  assert.equal(stripTitleDecorations('Song (ver.)'), 'Song');
+  assert.equal(stripTitleDecorations('Song (ver)'), 'Song');
   assert.equal(stripTitleDecorations('法螺話 (with Guiano)'), '法螺話');
   assert.equal(stripTitleDecorations('The Feather'), 'The Feather');
   assert.equal(stripTitleDecorations('Double Feature'), 'Double Feature');
   assert.equal(stripTitleDecorations('Song (Vertigo)'), 'Song (Vertigo)');
   assert.equal(stripTitleDecorations('Song (Lives)'), 'Song (Lives)');
+  assert.equal(hasCrossScriptTitles(['Spring Thief', '春泥棒'], ['思想犯']), false);
+  assert.equal(hasCrossScriptTitles(['Spring Thief'], ['春泥棒']), true);
   assert.equal(stripAlbumDecorations('Tokyo Flash - Single'), 'Tokyo Flash');
   assert.equal(normalizeText('『ユイカ』'), 'ユイカ');
   assert.deepEqual(splitArtists('理芽 with Guiano'), ['理芽 with Guiano', '理芽', 'Guiano']);

@@ -10,7 +10,7 @@ export const DEFAULT_TLYRIC_TOLERANCE_MS = 50;
 const LEADING_TIMESTAMP_RE = /^\s*\[(\d{1,3}):(\d{2})(?:[.:](\d{1,4}))?\]/;
 const METADATA_TAG_RE = /^\s*\[(ar|ti|al|by|offset)\s*:\s*([^\]]*)\]\s*$/i;
 const SIGNED_INT_RE = /^[+-]?\d+$/;
-const INSTRUMENTAL_TEXT_RE = /纯音乐，请欣赏|没有填词的纯音乐/;
+export const INSTRUMENTAL_TEXT_RE = /纯音乐，请欣赏|没有填词的纯音乐/;
 const TRANSLATION_PLACEHOLDER_RE = /^\/+$/;
 const CREDIT_LINE_RE =
   /^(?:作词|作曲|词曲|编曲|演唱|歌手|原唱|制作人|混音师?|母带(?:处理)?|录音师?|和声|和音|人声|钢琴|演奏|吉他|贝斯|鼓|弦乐|监制|出品|统筹|发行|企划|词|曲|翻译|译词|lyricist|lyrics|composer|arranger|producer|vocal|piano)\s*[:：]/i;
@@ -137,7 +137,7 @@ function parseSingleStream(rawText: string, isTranslation: boolean): ParsedStrea
     if (isNeteaseJsonCreditLine(text)) continue;
 
     if (isTranslation) {
-      if (TRANSLATION_PLACEHOLDER_RE.test(text)) continue;
+      if (TRANSLATION_PLACEHOLDER_RE.test(text) || isCreditOnlyLine(text)) continue;
     } else if (INSTRUMENTAL_TEXT_RE.test(text)) {
       foundInstrumentalText = true;
       continue;
@@ -276,14 +276,12 @@ export function parseLrcTrack(
       hasSyncedLines: false,
       hasTranslation: false,
       isInstrumental: true,
-      lastTimestampMs: null,
     };
   }
 
   const hasSyncedLines = mergedLines.length > 0;
   // Report translation availability strictly from non-credit vocal lines so it stays consistent with qualityTier.
   const hasTranslation = nonCreditLines.some((line) => line.translation !== null);
-  const lastTimestampMs = hasSyncedLines ? mergedLines[mergedLines.length - 1].timeMs : null;
 
   return {
     lines: mergedLines,
@@ -292,7 +290,6 @@ export function parseLrcTrack(
     hasSyncedLines,
     hasTranslation,
     isInstrumental: false,
-    lastTimestampMs,
   };
 }
 
@@ -304,78 +301,33 @@ export function evaluateLyricQuality(
   trackDurationMs: number
 ): LyricQualityAssessment {
   if (parsed.isInstrumental) {
-    return {
-      tier: 'instrumental',
-      score: 1,
-      isDurationCoherent: true,
-      usableLineCount: 0,
-    };
+    return { tier: 'instrumental', score: 1 };
   }
 
   const usableLines = parsed.lines.filter((line) => !isCreditOnlyLine(line.text));
   if (!parsed.hasSyncedLines || usableLines.length === 0) {
-    return {
-      tier: 'empty',
-      score: 0,
-      isDurationCoherent: false,
-      usableLineCount: 0,
-    };
+    return { tier: 'empty', score: 0 };
   }
 
   // Reject pseudo-synced lyrics where all timestamps collapse to one value (e.g. all [00:00.00] or clamped offset).
-  const distinctTimestamps = new Set(usableLines.map((line) => line.timeMs)).size;
-  if (usableLines.length >= 3 && distinctTimestamps <= 1) {
-    return {
-      tier: 'empty',
-      score: 0,
-      isDurationCoherent: false,
-      usableLineCount: 0,
-    };
+  if (usableLines.length >= 3 && new Set(usableLines.map((line) => line.timeMs)).size <= 1) {
+    return { tier: 'empty', score: 0 };
   }
 
   const lastMs = usableLines[usableLines.length - 1].timeMs;
-  let isDurationCoherent = true;
-  if (trackDurationMs > 0) {
-    if (lastMs > trackDurationMs + DURATION_OVERFLOW_GRACE_MS) {
-      isDurationCoherent = false;
-    } else if (
-      trackDurationMs >= LONG_TRACK_STUB_THRESHOLD_MS &&
-      lastMs < STUB_MAX_TIMESTAMP_MS
-    ) {
-      isDurationCoherent = false;
-    }
-  }
+  const isDurationCoherent =
+    trackDurationMs <= 0 ||
+    (lastMs <= trackDurationMs + DURATION_OVERFLOW_GRACE_MS &&
+      !(trackDurationMs >= LONG_TRACK_STUB_THRESHOLD_MS && lastMs < STUB_MAX_TIMESTAMP_MS));
 
   const hasUsableTranslation = usableLines.some((line) => line.translation !== null);
 
-  if (hasUsableTranslation && isDurationCoherent) {
-    return {
-      tier: 'bilingual_coherent',
-      score: 5,
-      isDurationCoherent: true,
-      usableLineCount: usableLines.length,
-    };
-  }
-  if (isDurationCoherent) {
-    return {
-      tier: 'original_coherent',
-      score: 4,
-      isDurationCoherent: true,
-      usableLineCount: usableLines.length,
-    };
-  }
   if (hasUsableTranslation) {
-    return {
-      tier: 'bilingual_incoherent',
-      score: 3,
-      isDurationCoherent: false,
-      usableLineCount: usableLines.length,
-    };
+    return isDurationCoherent
+      ? { tier: 'bilingual_coherent', score: 5 }
+      : { tier: 'bilingual_incoherent', score: 3 };
   }
-  return {
-    tier: 'original_incoherent',
-    score: 2,
-    isDurationCoherent: false,
-    usableLineCount: usableLines.length,
-  };
+  return isDurationCoherent
+    ? { tier: 'original_coherent', score: 4 }
+    : { tier: 'original_incoherent', score: 2 };
 }

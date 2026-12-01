@@ -74,32 +74,6 @@ export function setLyricsCacheEntry(
   }
 }
 
-export function serializeLyricsCache(
-  cache: Map<string, ResolvedLyricsResult>
-): ResolvedLyricsResult[] {
-  return [...cache.values()];
-}
-
-export function hydrateLyricsCache(
-  raw: unknown,
-  maxEntries: number = DEFAULT_MAX_LYRICS_CACHE_ENTRIES
-): Map<string, ResolvedLyricsResult> {
-  const cache = new Map<string, ResolvedLyricsResult>();
-  if (!Array.isArray(raw)) return cache;
-  for (const item of raw) {
-    if (
-      item &&
-      typeof item === 'object' &&
-      typeof (item as ResolvedLyricsResult).trackKey === 'string' &&
-      typeof (item as ResolvedLyricsResult).status === 'string' &&
-      Array.isArray((item as ResolvedLyricsResult).lines)
-    ) {
-      setLyricsCacheEntry(cache, item as ResolvedLyricsResult, maxEntries);
-    }
-  }
-  return cache;
-}
-
 interface CandidateLyricEvaluation {
   alt: RankedCandidate;
   parsed: ParsedLrcTrack;
@@ -287,34 +261,24 @@ export async function resolveTrackLyricsDetailed(
       break;
     }
 
-    if (lyricRes.isRateLimited) {
-      rateLimited = true;
+    if (lyricRes.isRateLimited || !lyricRes.ok) {
+      const isRl = Boolean(lyricRes.isRateLimited);
+      if (isRl) rateLimited = true;
       hadLyricError = true;
       lastError =
-        lyricRes.error ?? `NetEase lyric rate limit (${lyricRes.code ?? lyricRes.httpStatus})`;
+        lyricRes.error ??
+        (isRl
+          ? `NetEase lyric rate limit (${lyricRes.code ?? lyricRes.httpStatus})`
+          : `NetEase lyric error (HTTP ${lyricRes.httpStatus}, code ${lyricRes.code})`);
       alternatesTried.push(
         makeFailedAlternateTrace(alt, {
           httpStatus: lyricRes.httpStatus,
           code: lyricRes.code,
-          isRateLimited: true,
+          isRateLimited: isRl,
           error: lastError,
         })
       );
-      break;
-    }
-
-    if (!lyricRes.ok) {
-      hadLyricError = true;
-      lastError =
-        lyricRes.error ?? `NetEase lyric error (HTTP ${lyricRes.httpStatus}, code ${lyricRes.code})`;
-      alternatesTried.push(
-        makeFailedAlternateTrace(alt, {
-          httpStatus: lyricRes.httpStatus,
-          code: lyricRes.code,
-          error: lastError,
-        })
-      );
-      // Abort remaining alternates immediately on HTTP/timeout/unreachable failures.
+      // Abort remaining alternates immediately on rate-limit, HTTP, timeout, or unreachable failures.
       break;
     }
 
@@ -349,7 +313,9 @@ export async function resolveTrackLyricsDetailed(
     }
   }
 
-  if (!best) {
+  // If no usable result was obtained (including Top-1 empty shell followed by Top-2 error/rate-limit),
+  // surface status='error' so cooldown and retry logic engage instead of falsely claiming no_lyrics.
+  if (!best || (best.quality.tier === 'empty' && hadLyricError)) {
     return {
       resolved: createEmptyResolvedResult(track.trackKey, 'error', {
         confidence: matchResult.confidence,
@@ -365,21 +331,13 @@ export async function resolveTrackLyricsDetailed(
     };
   }
 
-  let status: ResolvedLyricsStatus;
-  let lines = best.parsed.lines;
-  let hasTranslation = best.parsed.hasTranslation;
-
-  if (best.quality.tier === 'instrumental') {
-    status = 'instrumental';
-    lines = [];
-    hasTranslation = false;
-  } else if (best.quality.tier === 'empty') {
-    status = 'no_lyrics';
-    lines = [];
-    hasTranslation = false;
-  } else {
-    status = 'ready';
-  }
+  const status: ResolvedLyricsStatus =
+    best.quality.tier === 'instrumental'
+      ? 'instrumental'
+      : best.quality.tier === 'empty'
+        ? 'no_lyrics'
+        : 'ready';
+  const isReady = status === 'ready';
 
   const resolved: ResolvedLyricsResult = {
     trackKey: track.trackKey,
@@ -387,9 +345,9 @@ export async function resolveTrackLyricsDetailed(
     confidence: best.alt.confidence,
     versionWarning: best.alt.confidence === 'version_warning' ? 'duration_mismatch' : null,
     matchedSong: buildMatchedSongSummary(best.alt),
-    lines,
+    lines: isReady ? best.parsed.lines : [],
     offsetMs: best.parsed.offsetMs,
-    hasTranslation,
+    hasTranslation: isReady && best.parsed.hasTranslation,
     qualityTier: best.quality.tier,
     alternatesTried,
     queriesRunCount: matchResult.queriesRun.length,
@@ -438,7 +396,6 @@ export interface TrackResolutionCoordinator {
   onActiveTrack: (track: NormalizedTrack | null) => void;
   getCurrentResolved: () => ResolvedLyricsResult | null;
   getActiveTrackKey: () => string | null;
-  setHydratedResolved: (resolved: ResolvedLyricsResult | null) => void;
   setExternalResolved: (resolved: ResolvedLyricsResult) => void;
   isPendingOrInFlight: (trackKey: string) => boolean;
   dispose: () => void;
@@ -463,9 +420,17 @@ export function createTrackResolutionCoordinator(
   let currentResolved: ResolvedLyricsResult | null = null;
   let pendingTimer: unknown = null;
   let pendingTrackKey: string | null = null;
-  let generation = 0;
+  const trackGenerations = new Map<string, number>();
   let disposed = false;
   const inFlight = new Map<string, Promise<ResolvedLyricsResult>>();
+
+  function getTrackGeneration(trackKey: string): number {
+    return trackGenerations.get(trackKey) ?? 0;
+  }
+
+  function bumpTrackGeneration(trackKey: string): void {
+    trackGenerations.set(trackKey, getTrackGeneration(trackKey) + 1);
+  }
 
   function clearPending() {
     if (pendingTimer !== null) {
@@ -480,11 +445,22 @@ export function createTrackResolutionCoordinator(
     deps.onStateChange?.(next);
   }
 
-  function makeCachedUnmatched(trackKey: string): ResolvedLyricsResult {
-    return createEmptyResolvedResult(trackKey, 'unmatched', {
-      resolvedAtMs: nowMs(),
-      fromSessionCache: true,
-    });
+  function tryEmitCached(trackKey: string): boolean {
+    const cached = deps.getCachedResult?.(trackKey) ?? null;
+    if (cached) {
+      emit(cached);
+      return true;
+    }
+    if (deps.isInNegativeCache?.(trackKey)) {
+      emit(
+        createEmptyResolvedResult(trackKey, 'unmatched', {
+          resolvedAtMs: nowMs(),
+          fromSessionCache: true,
+        })
+      );
+      return true;
+    }
+    return false;
   }
 
   function makeCooldownError(
@@ -514,7 +490,7 @@ export function createTrackResolutionCoordinator(
       return existing;
     }
 
-    const startGeneration = generation;
+    const startGeneration = getTrackGeneration(track.trackKey);
     let rawPromise: Promise<ResolvedLyricsResult>;
     try {
       rawPromise = Promise.resolve(deps.resolveTrack(track));
@@ -530,13 +506,19 @@ export function createTrackResolutionCoordinator(
         })
       )
       .then((result) => {
-        if (!disposed && startGeneration === generation && activeTrackKey === track.trackKey) {
+        if (
+          !disposed &&
+          startGeneration === getTrackGeneration(track.trackKey) &&
+          activeTrackKey === track.trackKey
+        ) {
           emit(result);
         }
         return result;
       })
       .finally(() => {
-        inFlight.delete(track.trackKey);
+        if (inFlight.get(track.trackKey) === promise) {
+          inFlight.delete(track.trackKey);
+        }
       });
 
     inFlight.set(track.trackKey, promise);
@@ -560,10 +542,11 @@ export function createTrackResolutionCoordinator(
 
     if (isSameTrack) {
       if (currentResolved && currentResolved.trackKey === key) {
+        // Only retry automatically when an explicit cooldown-deferred error (retryAtMs > 0) has expired.
         const isCooldownDeferredError =
           currentResolved.status === 'error' &&
-          currentResolved.queriesRunCount === 0 &&
-          currentResolved.alternatesTried.length === 0;
+          typeof currentResolved.retryAtMs === 'number' &&
+          currentResolved.retryAtMs > 0;
         const cooldown = getCooldown();
         if (!isCooldownDeferredError || cooldown.untilMs - nowMs() > 0) {
           return;
@@ -577,14 +560,7 @@ export function createTrackResolutionCoordinator(
     }
 
     // Check fast-path caches before emitting null so cached track switches emit only once.
-    const cached = deps.getCachedResult?.(key) ?? null;
-    if (cached) {
-      emit(cached);
-      return;
-    }
-
-    if (deps.isInNegativeCache?.(key)) {
-      emit(makeCachedUnmatched(key));
+    if (tryEmitCached(key)) {
       return;
     }
 
@@ -608,14 +584,7 @@ export function createTrackResolutionCoordinator(
         return;
       }
 
-      const lateCached = deps.getCachedResult?.(key) ?? null;
-      if (lateCached) {
-        emit(lateCached);
-        return;
-      }
-
-      if (deps.isInNegativeCache?.(key)) {
-        emit(makeCachedUnmatched(key));
+      if (tryEmitCached(key)) {
         return;
       }
 
@@ -634,17 +603,12 @@ export function createTrackResolutionCoordinator(
     onActiveTrack,
     getCurrentResolved: () => currentResolved,
     getActiveTrackKey: () => activeTrackKey,
-    setHydratedResolved(resolved: ResolvedLyricsResult | null) {
-      // Only apply hydrated state before live playback events arrive.
-      if (activeTrackKey === null && currentResolved === null && resolved) {
-        activeTrackKey = resolved.trackKey;
-        currentResolved = resolved;
-      }
-    },
     setExternalResolved(resolved: ResolvedLyricsResult) {
       if (disposed) return;
       if (activeTrackKey === null || activeTrackKey === resolved.trackKey) {
-        generation += 1;
+        // Invalidate only in-flight requests for this specific trackKey so other tracks never turn into zombies.
+        bumpTrackGeneration(resolved.trackKey);
+        inFlight.delete(resolved.trackKey);
         activeTrackKey = resolved.trackKey;
         clearPending();
         emit(resolved);
@@ -655,8 +619,8 @@ export function createTrackResolutionCoordinator(
     },
     dispose() {
       disposed = true;
-      generation += 1;
       clearPending();
+      inFlight.clear();
     },
   };
 }

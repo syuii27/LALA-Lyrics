@@ -21,6 +21,7 @@ test('parseLrcTrack parses standard/colon/3-digit/multi-timestamp LRC, metadata,
 
   const tlyric = [
     '[by:Translator]',
+    '[00:01.50]翻译：某译者',
     '[00:01.52]第一句翻译',
     '[00:12.00][01:24.50]重复副歌',
     '[01:02:45]//',

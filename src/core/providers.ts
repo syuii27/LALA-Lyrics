@@ -4,16 +4,77 @@ import type {
   NeteaseSearchFn,
   NeteaseSongCandidate,
 } from './types.ts';
+import { INSTRUMENTAL_TEXT_RE } from './lrc-parser.ts';
 
 export const NETEASE_SEARCH_ENDPOINT = 'https://music.163.com/api/cloudsearch/pc';
 export const NETEASE_LYRIC_ENDPOINT = 'https://music.163.com/api/song/lyric';
 
 const DEFAULT_TIMEOUT_MS = 8000;
-const SYNCED_LINE_RE = /^\[\d{2,3}:\d{2}(?:[.:]\d{1,3})?\]/gm;
-const INSTRUMENTAL_TEXT_RE = /纯音乐，请欣赏|没有填词的纯音乐/;
 
 export interface ProviderOptions {
   timeoutMs?: number;
+}
+
+type FetchJsonResult =
+  | { ok: true; httpOk: boolean; httpStatus: number; json: Record<string, unknown> }
+  | { ok: false; httpStatus: number | null; isRateLimited: boolean; error: string };
+
+function isRateLimitStatus(httpStatus: number | null, code: number | null = null): boolean {
+  return httpStatus === 429 || httpStatus === 405 || code === -460 || code === 405;
+}
+
+async function fetchJsonObject(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  nonJsonLabel: string
+): Promise<FetchJsonResult> {
+  let httpStatus: number | null = null;
+  try {
+    const res = await fetchFn(url, {
+      ...init,
+      credentials: 'omit',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    httpStatus = res.status;
+    const text = await res.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      const rateLimited = isRateLimitStatus(httpStatus);
+      return {
+        ok: false,
+        httpStatus,
+        isRateLimited: rateLimited,
+        error: rateLimited
+          ? `HTTP ${httpStatus} rate limited (non-JSON body)`
+          : `HTTP ${httpStatus} ${nonJsonLabel}`,
+      };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        httpStatus,
+        isRateLimited: isRateLimitStatus(httpStatus),
+        error: `HTTP ${httpStatus} non-object JSON response`,
+      };
+    }
+    return {
+      ok: true,
+      httpOk: res.ok,
+      httpStatus,
+      json: parsed as Record<string, unknown>,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus,
+      isRateLimited: isRateLimitStatus(httpStatus),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 function cleanStringArray(value: unknown): string[] {
@@ -51,11 +112,6 @@ function sanitizeRawNeteaseSong(raw: Record<string, unknown>): NeteaseSongCandid
   };
 }
 
-export function countSyncedLrcLines(lrcText: string): number {
-  if (!lrcText) return 0;
-  return (lrcText.match(SYNCED_LINE_RE) || []).length;
-}
-
 /**
  * Thin iTunes Lookup adapter. Keeps external HTTP wiring isolated from pure matching logic.
  */
@@ -67,61 +123,41 @@ export function createItunesLookupClient(
   return async (catalogId: string, country: string) => {
     const lang = country.toUpperCase() === 'JP' ? 'ja_jp' : 'en_us';
     const url = `https://itunes.apple.com/lookup?id=${encodeURIComponent(catalogId)}&country=${encodeURIComponent(country)}&lang=${lang}`;
-    try {
-      const res = await fetchFn(url, {
-        credentials: 'omit',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) {
-        return {
-          ok: false,
-          httpStatus: res.status,
-          variant: null,
-          error: `HTTP ${res.status}`,
-        };
-      }
-      const text = await res.text();
-      let json: { results?: Array<Record<string, unknown>> };
-      try {
-        json = JSON.parse(text) as { results?: Array<Record<string, unknown>> };
-      } catch {
-        return {
-          ok: false,
-          httpStatus: res.status,
-          variant: null,
-          error: 'Invalid JSON from iTunes lookup',
-        };
-      }
-      const first = json.results?.[0];
-      if (!first) {
-        return {
-          ok: true,
-          httpStatus: res.status,
-          variant: null,
-          error: null,
-        };
-      }
-      const durRaw = Number(first.trackTimeMillis ?? 0);
-      return {
-        ok: true,
-        httpStatus: res.status,
-        variant: {
-          storefront: country.toUpperCase(),
-          title: typeof first.trackName === 'string' ? first.trackName : '',
-          artist: typeof first.artistName === 'string' ? first.artistName : '',
-          album: typeof first.collectionName === 'string' ? first.collectionName : '',
-          durationMs: Number.isFinite(durRaw) && durRaw > 0 ? Math.round(durRaw) : 0,
-        },
-        error: null,
-      };
-    } catch (err) {
+    const res = await fetchJsonObject(fetchFn, url, {}, timeoutMs, 'Invalid JSON from iTunes lookup');
+    if (!res.ok) {
       return {
         ok: false,
-        httpStatus: null,
+        httpStatus: res.httpStatus,
         variant: null,
-        error: err instanceof Error ? err.message : String(err),
+        error: res.httpStatus !== null && res.httpStatus >= 400 ? `HTTP ${res.httpStatus}` : res.error,
       };
     }
+    if (!res.httpOk) {
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        variant: null,
+        error: `HTTP ${res.httpStatus}`,
+      };
+    }
+    const results = Array.isArray(res.json.results) ? res.json.results : [];
+    const first = results[0] as Record<string, unknown> | undefined;
+    if (!first || typeof first !== 'object') {
+      return { ok: true, httpStatus: res.httpStatus, variant: null, error: null };
+    }
+    const durRaw = Number(first.trackTimeMillis ?? 0);
+    return {
+      ok: true,
+      httpStatus: res.httpStatus,
+      variant: {
+        storefront: country.toUpperCase(),
+        title: typeof first.trackName === 'string' ? first.trackName : '',
+        artist: typeof first.artistName === 'string' ? first.artistName : '',
+        album: typeof first.collectionName === 'string' ? first.collectionName : '',
+        durationMs: Number.isFinite(durRaw) && durRaw > 0 ? Math.round(durRaw) : 0,
+      },
+      error: null,
+    };
   };
 }
 
@@ -141,71 +177,56 @@ export function createNeteaseSearchClient(
       limit: String(limit),
       offset: '0',
     });
-    let httpStatus: number | null = null;
-    try {
-      const res = await fetchFn(NETEASE_SEARCH_ENDPOINT, {
+    const res = await fetchJsonObject(
+      fetchFn,
+      NETEASE_SEARCH_ENDPOINT,
+      {
         method: 'POST',
-        credentials: 'omit',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      httpStatus = res.status;
-      const text = await res.text();
-      let json: {
-        code?: number;
-        message?: string;
-        msg?: string;
-        result?: { songs?: Array<Record<string, unknown>> };
-      };
-      try {
-        json = JSON.parse(text) as typeof json;
-      } catch {
-        const isRateLimited = httpStatus === 429;
-        return {
-          ok: false,
-          httpStatus,
-          code: null,
-          message: null,
-          isRateLimited,
-          songs: [],
-          error: isRateLimited
-            ? `HTTP ${httpStatus} rate limited (non-JSON body)`
-            : `HTTP ${httpStatus} non-JSON response`,
-        };
-      }
-
-      const code = typeof json.code === 'number' ? json.code : null;
-      const message = json.message ?? json.msg ?? null;
-      const isRateLimited = code === -460 || code === 405 || httpStatus === 429;
-      const rawSongs = Array.isArray(json.result?.songs) ? json.result.songs : [];
-      const songs = rawSongs
-        .filter((s) => s && typeof s === 'object')
-        .map(sanitizeRawNeteaseSong)
-        .filter((s): s is NeteaseSongCandidate => s !== null);
-
-      return {
-        ok: res.ok && code === 200,
-        httpStatus,
-        code,
-        message,
-        isRateLimited,
-        songs,
-        error: res.ok && code === 200 ? null : message ?? `HTTP ${httpStatus} / code ${code}`,
-      };
-    } catch (err) {
+      },
+      timeoutMs,
+      'non-JSON response'
+    );
+    if (!res.ok) {
       return {
         ok: false,
-        httpStatus,
+        httpStatus: res.httpStatus,
         code: null,
         message: null,
-        isRateLimited: httpStatus === 429,
+        isRateLimited: res.isRateLimited,
         songs: [],
-        error: err instanceof Error ? err.message : String(err),
+        error: res.error,
       };
     }
+
+    const code = typeof res.json.code === 'number' ? res.json.code : null;
+    const message =
+      typeof res.json.message === 'string'
+        ? res.json.message
+        : typeof res.json.msg === 'string'
+          ? res.json.msg
+          : null;
+    const resultObj =
+      res.json.result && typeof res.json.result === 'object'
+        ? (res.json.result as { songs?: unknown })
+        : null;
+    const rawSongs = Array.isArray(resultObj?.songs) ? resultObj.songs : [];
+    const songs = rawSongs
+      .filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === 'object')
+      .map(sanitizeRawNeteaseSong)
+      .filter((s): s is NeteaseSongCandidate => s !== null);
+    const ok = res.httpOk && code === 200;
+
+    return {
+      ok,
+      httpStatus: res.httpStatus,
+      code,
+      message,
+      isRateLimited: isRateLimitStatus(res.httpStatus, code),
+      songs,
+      error: ok ? null : message ?? `HTTP ${res.httpStatus} / code ${code}`,
+    };
   };
 }
 
@@ -220,76 +241,46 @@ export function createNeteaseLyricClient(
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return async (songId: number) => {
     const url = `${NETEASE_LYRIC_ENDPOINT}?os=pc&id=${encodeURIComponent(String(songId))}&lv=-1&kv=-1&tv=-1`;
-    let httpStatus: number | null = null;
-    try {
-      const res = await fetchFn(url, {
-        credentials: 'omit',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      httpStatus = res.status;
-      const text = await res.text();
-      let json: {
-        code?: number;
-        message?: string;
-        msg?: string;
-        nolyric?: boolean;
-        uncollected?: boolean;
-        pureMusic?: boolean;
-        lrc?: { lyric?: string };
-        tlyric?: { lyric?: string };
-      };
-      try {
-        json = JSON.parse(text) as typeof json;
-      } catch {
-        const isRateLimited = httpStatus === 429;
-        return {
-          ok: false,
-          httpStatus,
-          code: null,
-          isRateLimited,
-          lrc: '',
-          tlyric: '',
-          lrcSyncedLines: 0,
-          tlyricSyncedLines: 0,
-          isInstrumental: false,
-          error: `HTTP ${httpStatus} non-JSON lyric response`,
-        };
-      }
-
-      const code = typeof json.code === 'number' ? json.code : null;
-      const isRateLimited = code === -460 || code === 405 || httpStatus === 429;
-      const lrc = typeof json.lrc?.lyric === 'string' ? json.lrc.lyric : '';
-      const tlyric = typeof json.tlyric?.lyric === 'string' ? json.tlyric.lyric : '';
-      const isInstrumental = Boolean(
-        json.pureMusic || json.nolyric || INSTRUMENTAL_TEXT_RE.test(lrc)
-      );
-      const ok = res.ok && code === 200;
-
-      return {
-        ok,
-        httpStatus,
-        code,
-        isRateLimited,
-        lrc,
-        tlyric,
-        lrcSyncedLines: countSyncedLrcLines(lrc),
-        tlyricSyncedLines: countSyncedLrcLines(tlyric),
-        isInstrumental,
-        error: ok ? null : json.message ?? json.msg ?? `HTTP ${httpStatus} / code ${code}`,
-      };
-    } catch (err) {
+    const res = await fetchJsonObject(fetchFn, url, {}, timeoutMs, 'non-JSON lyric response');
+    if (!res.ok) {
       return {
         ok: false,
-        httpStatus,
+        httpStatus: res.httpStatus,
         code: null,
-        isRateLimited: httpStatus === 429,
+        isRateLimited: res.isRateLimited,
         lrc: '',
         tlyric: '',
-        lrcSyncedLines: 0,
-        tlyricSyncedLines: 0,
         isInstrumental: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: res.error,
       };
     }
+
+    const code = typeof res.json.code === 'number' ? res.json.code : null;
+    const lrcObj = res.json.lrc && typeof res.json.lrc === 'object' ? (res.json.lrc as { lyric?: unknown }) : null;
+    const tlyricObj =
+      res.json.tlyric && typeof res.json.tlyric === 'object' ? (res.json.tlyric as { lyric?: unknown }) : null;
+    const lrc = typeof lrcObj?.lyric === 'string' ? lrcObj.lyric : '';
+    const tlyric = typeof tlyricObj?.lyric === 'string' ? tlyricObj.lyric : '';
+    const isInstrumental = Boolean(
+      res.json.pureMusic || res.json.nolyric || INSTRUMENTAL_TEXT_RE.test(lrc)
+    );
+    const ok = res.httpOk && code === 200;
+    const message =
+      typeof res.json.message === 'string'
+        ? res.json.message
+        : typeof res.json.msg === 'string'
+          ? res.json.msg
+          : null;
+
+    return {
+      ok,
+      httpStatus: res.httpStatus,
+      code,
+      isRateLimited: isRateLimitStatus(res.httpStatus, code),
+      lrc,
+      tlyric,
+      isInstrumental,
+      error: ok ? null : message ?? `HTTP ${res.httpStatus} / code ${code}`,
+    };
   };
 }

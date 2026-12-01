@@ -12,9 +12,7 @@ import type {
 import {
   createTrackResolutionCoordinator,
   getLyricsCacheEntry,
-  hydrateLyricsCache,
   resolveTrackLyrics,
-  serializeLyricsCache,
   setLyricsCacheEntry,
 } from '../src/core/lyrics-resolver.ts';
 
@@ -54,8 +52,6 @@ function makeLyricRes(overrides: Partial<NeteaseLyricResponse> = {}): NeteaseLyr
     isRateLimited: false,
     lrc: '',
     tlyric: '',
-    lrcSyncedLines: 0,
-    tlyricSyncedLines: 0,
     isInstrumental: false,
     error: null,
     ...overrides,
@@ -260,20 +256,15 @@ test('resolveTrackLyrics handles instrumental, no_lyrics, rate-limit abort, and 
   });
   assert.equal(emptyRes.status, 'no_lyrics');
 
-  // LRU eviction & JSON serialization round-trip (simulating MV3 SW sleep/restart)
+  // LRU eviction keeps recently-read entries and evicts oldest
   const smallCache = new Map<string, ResolvedLyricsResult>();
   setLyricsCacheEntry(smallCache, { ...instRes, trackKey: 'k1' }, 2);
   setLyricsCacheEntry(smallCache, { ...instRes, trackKey: 'k2' }, 2);
   // Touch k1 so k2 becomes least-recently-used
-  assert.ok(getLyricsCacheEntry(smallCache, 'k1'));
+  assert.equal(getLyricsCacheEntry(smallCache, 'k1')?.fromSessionCache, true);
   setLyricsCacheEntry(smallCache, { ...instRes, trackKey: 'k3' }, 2);
   assert.equal(smallCache.has('k2'), false);
   assert.deepEqual([...smallCache.keys()], ['k1', 'k3']);
-
-  const serialized = JSON.parse(JSON.stringify(serializeLyricsCache(smallCache))) as unknown;
-  const rehydrated = hydrateLyricsCache(serialized, 2);
-  assert.deepEqual([...rehydrated.keys()], ['k1', 'k3']);
-  assert.equal(getLyricsCacheEntry(rehydrated, 'k1')?.fromSessionCache, true);
 });
 
 test('createTrackResolutionCoordinator debounces rapid skips, deduplicates in-flight requests, bypasses debounce on cache hits, and guards stale completions', async () => {
@@ -492,6 +483,28 @@ test('resolveTrackLyrics aborts lyric requests when search hit rate-limit or lyr
   assert.equal(resLyricTimeout.status, 'error');
   assert.equal(resLyricTimeout.rateLimited, false);
   assert.deepEqual(probedIds, [801]);
+
+  // Top-1 empty shell + Top-2 transient error must return status='error' (never misleading 'no_lyrics')
+  const resEmptyThenErr = await resolveTrackLyrics(makeTrack({ trackKey: 'catalog:ee' }), {
+    neteaseSearch: async () => ({
+      ok: true,
+      httpStatus: 200,
+      code: 200,
+      message: null,
+      isRateLimited: false,
+      songs: [
+        makeCandidate({ id: 811, durationMs: 200_000 }),
+        makeCandidate({ id: 812, durationMs: 200_050 }),
+      ],
+      error: null,
+    }),
+    neteaseLyric: async (songId) =>
+      songId === 811
+        ? makeLyricRes({ lrc: '' })
+        : makeLyricRes({ ok: false, httpStatus: 429, isRateLimited: true, error: 'HTTP 429' }),
+  });
+  assert.equal(resEmptyThenErr.status, 'error');
+  assert.equal(resEmptyThenErr.rateLimited, true);
 });
 
 test('bypassCache clears stale positive cache on unmatched, and setExternalResolved/dispose invalidate late in-flight results', async () => {
@@ -554,12 +567,6 @@ test('bypassCache clears stale positive cache on unmatched, and setExternalResol
     onStateChange: (s) => emitted.push(s),
   });
 
-  // setHydratedResolved applies on cold start only
-  coord.setHydratedResolved({ ...first, trackKey: 'catalog:cold' });
-  assert.equal(coord.getCurrentResolved()?.trackKey, 'catalog:cold');
-  coord.setHydratedResolved({ ...first, trackKey: 'catalog:ignored' });
-  assert.equal(coord.getCurrentResolved()?.trackKey, 'catalog:cold');
-
   // Launch in-flight request for track X, then override via setExternalResolved
   coord.onActiveTrack(makeTrack({ trackKey: 'track:X' }));
   assert.ok(resolveInFlight);
@@ -576,6 +583,29 @@ test('bypassCache clears stale positive cache on unmatched, and setExternalResol
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(coord.getCurrentResolved()?.matchedSong?.id, 9999);
+
+  // Cross-track in-flight isolation: setExternalResolved for track A must NOT zombie-kill in-flight track B
+  const resolversMap = new Map<string, (r: ResolvedLyricsResult) => void>();
+  const coord2 = createTrackResolutionCoordinator({
+    debounceMs: 0,
+    setTimer: (fn) => {
+      fn();
+      return 1;
+    },
+    clearTimer: () => {},
+    resolveTrack: (t) =>
+      new Promise<ResolvedLyricsResult>((resolve) => {
+        resolversMap.set(t.trackKey, resolve);
+      }),
+  });
+  coord2.onActiveTrack(makeTrack({ trackKey: 'track:B' }));
+  coord2.onActiveTrack(makeTrack({ trackKey: 'track:A' }));
+  coord2.setExternalResolved({ ...first, trackKey: 'track:A' });
+  coord2.onActiveTrack(makeTrack({ trackKey: 'track:B' }));
+  resolversMap.get('track:B')!({ ...first, trackKey: 'track:B' });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(coord2.getCurrentResolved()?.trackKey, 'track:B');
 
   // Launch another in-flight request, dispose(), then resolve -> must NOT emit after dispose
   resolveInFlight = null;

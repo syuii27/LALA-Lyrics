@@ -172,8 +172,6 @@ export interface NeteaseLyricResponse {
   isRateLimited: boolean;
   lrc: string;
   tlyric: string;
-  lrcSyncedLines: number;
-  tlyricSyncedLines: number;
   isInstrumental: boolean;
   error: string | null;
 }
@@ -204,7 +202,6 @@ export interface ParsedLrcTrack {
   hasSyncedLines: boolean;
   hasTranslation: boolean;
   isInstrumental: boolean;
-  lastTimestampMs: number | null;
 }
 
 export type LyricQualityTier =
@@ -218,8 +215,6 @@ export type LyricQualityTier =
 export interface LyricQualityAssessment {
   tier: LyricQualityTier;
   score: number;
-  isDurationCoherent: boolean;
-  usableLineCount: number;
 }
 
 export interface AlternateLyricTrace {

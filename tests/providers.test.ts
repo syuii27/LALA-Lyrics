@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  countSyncedLrcLines,
   createItunesLookupClient,
   createNeteaseLyricClient,
   createNeteaseSearchClient,
@@ -94,12 +93,7 @@ test('createNeteaseSearchClient sanitizes invalid ids/null aliases and preserves
   assert.equal(res405.isRateLimited, true);
 });
 
-test('createNeteaseLyricClient counts colon/3-digit timestamps and detects instrumental flags and phrases', async () => {
-  assert.equal(
-    countSyncedLrcLines('[00:01.00]a\n[01:23:45]b\n[102:05.120]c\nplain line'),
-    3
-  );
-
+test('createNeteaseLyricClient detects instrumental flags and phrases and guards non-JSON/405/null JSON', async () => {
   const instByFlag = createNeteaseLyricClient((async () =>
     mockResponse(200, JSON.stringify({ code: 200, pureMusic: true, lrc: { lyric: '' } }))) as typeof fetch);
   const flagRes = await instByFlag(1);
@@ -124,4 +118,17 @@ test('createNeteaseLyricClient counts colon/3-digit timestamps and detects instr
   assert.equal(blockedRes.ok, false);
   assert.equal(blockedRes.httpStatus, 429);
   assert.equal(blockedRes.isRateLimited, true);
+
+  const nonJson405 = createNeteaseLyricClient((async () =>
+    mockResponse(405, '<html>Blocked</html>')) as typeof fetch);
+  const blocked405 = await nonJson405(4);
+  assert.equal(blocked405.ok, false);
+  assert.equal(blocked405.httpStatus, 405);
+  assert.equal(blocked405.isRateLimited, true);
+
+  // JSON null/primitive must NOT throw uncaught TypeError
+  const nullJson = createNeteaseSearchClient((async () => mockResponse(200, 'null')) as typeof fetch);
+  const nullRes = await nullJson('test', 5);
+  assert.equal(nullRes.ok, false);
+  assert.equal(nullRes.songs.length, 0);
 });

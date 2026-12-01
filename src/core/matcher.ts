@@ -473,6 +473,17 @@ export async function matchTrack(
     }
   }
 
+  if (hadTransientError) {
+    return buildResult('error', {
+      topCandidates: ranked.topCandidates,
+      enrichedVariants,
+      itunesStatus,
+      queriesRun,
+      rateLimited,
+      error: lastError,
+    });
+  }
+
   if (ranked.selected) {
     return buildResult('matched', {
       confidence: ranked.confidence,
@@ -483,18 +494,6 @@ export async function matchTrack(
       enrichedVariants,
       itunesStatus,
       queriesRun,
-      rateLimited,
-    });
-  }
-
-  if (hadTransientError) {
-    return buildResult('error', {
-      topCandidates: ranked.topCandidates,
-      enrichedVariants,
-      itunesStatus,
-      queriesRun,
-      rateLimited,
-      error: lastError,
     });
   }
 

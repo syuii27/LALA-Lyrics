@@ -1,7 +1,7 @@
 import type { NeteaseSongCandidate } from './types.ts';
 
 const TITLE_BRACKET_DECORATION_RE =
-  /\s*[\(\[（【](?:(?:feat|ft)(?:\.|\b)|with\b|(?:single|album|short|movie|japanese|english|tv)\s+(?:ver\.?|version|size)\b|(?:20\d{2}|19\d{2})?\s*remaster(?:ed)?\b|live\b(?:\s|$)|ver\.?(?:\s|$))[^)\]）】]*[\)\]）】]/gi;
+  /\s*[\(\[（【](?:(?:feat|ft)(?:\.|\b)|with\b|(?:single|album|short|movie|japanese|english|tv)\s+(?:ver\.?|version|size)\b|(?:20\d{2}|19\d{2})?\s*remaster(?:ed)?\b|live\b(?=\s|[\)\]）】])|ver\.?(?=\s|[\)\]）】]))[^)\]）】]*[\)\]）】]/gi;
 
 const TITLE_TRAILING_FEAT_RE = /\s+(?:feat|ft)(?:\.\s*|\s+).+$/i;
 
@@ -153,17 +153,23 @@ function scriptBucket(text: string): 'latin' | 'cjk' | 'mixed' | 'other' {
  * justifying artist+duration rescue when literal title similarity is near zero.
  */
 export function hasCrossScriptTitles(sourceTitles: string[], candTitles: string[]): boolean {
+  const srcBuckets = new Set<string>();
   for (const s of sourceTitles) {
-    const sb = scriptBucket(stripTitleDecorations(s));
-    if (sb !== 'latin' && sb !== 'cjk') continue;
-    for (const c of candTitles) {
-      const cb = scriptBucket(stripTitleDecorations(c));
-      if ((sb === 'latin' && cb === 'cjk') || (sb === 'cjk' && cb === 'latin')) {
-        return true;
-      }
-    }
+    const b = scriptBucket(stripTitleDecorations(s));
+    if (b === 'latin' || b === 'cjk') srcBuckets.add(b);
   }
-  return false;
+  const candBuckets = new Set<string>();
+  for (const c of candTitles) {
+    const b = scriptBucket(stripTitleDecorations(c));
+    if (b === 'latin' || b === 'cjk') candBuckets.add(b);
+  }
+  if (srcBuckets.size === 0 || candBuckets.size === 0) return false;
+  // Only treat as cross-script when source and candidate share NO script bucket
+  // (e.g. JP-enriched CJK source title vs CJK candidate must match by title similarity, not Gate 2).
+  for (const b of srcBuckets) {
+    if (candBuckets.has(b)) return false;
+  }
+  return true;
 }
 
 /**
