@@ -29,6 +29,10 @@ async function copyOrCompile(srcDir, distDir) {
   let count = 0;
 
   for (const entry of entries) {
+    // Native C# overlay source is compiled separately on demand by install-native-host.ps1.
+    if (srcDir === SRC_DIR && entry.name === 'native') {
+      continue;
+    }
     const srcPath = path.join(srcDir, entry.name);
     const distPath = path.join(distDir, entry.name);
 
@@ -60,8 +64,19 @@ async function copyOrCompile(srcDir, distDir) {
   return count;
 }
 
+async function cleanDistPreservingNative() {
+  await fs.mkdir(DIST_DIR, { recursive: true });
+  const existing = await fs.readdir(DIST_DIR, { withFileTypes: true });
+  for (const entry of existing) {
+    if (entry.name === 'native') {
+      continue;
+    }
+    await fs.rm(path.join(DIST_DIR, entry.name), { recursive: true, force: true });
+  }
+}
+
 async function main() {
-  await fs.rm(DIST_DIR, { recursive: true, force: true });
+  await cleanDistPreservingNative();
   const fileCount = await copyOrCompile(SRC_DIR, DIST_DIR);
   console.log(`Built ${fileCount} files into dist/`);
 }

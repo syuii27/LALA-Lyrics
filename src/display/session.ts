@@ -23,6 +23,7 @@ export interface DisplaySessionHandle {
 }
 
 export interface DisplaySessionOptions {
+  mode?: 'pip' | 'native';
   onClose?: () => void;
   isRendererAlive?: () => boolean;
 }
@@ -101,8 +102,14 @@ export function createDisplaySession(
     }, delayMs);
   }
 
+  const sessionMode = options.mode ?? 'pip';
+
   function notifyDisplayVisibility(open: boolean) {
+    // Inform MAIN-world collector so playbackTimeDidChange ticks run only while a display is open.
     window.postMessage({ channel: CHANNEL, type: 'PIP_VISIBILITY', open }, window.location.origin);
+    if (sessionMode !== 'pip') {
+      return;
+    }
     try {
       if (chrome.runtime?.id === runtimeId) {
         const p = chrome.runtime.sendMessage({ type: 'PIP_VISIBILITY', payload: { open } });
@@ -327,7 +334,7 @@ export function createDisplaySession(
     try {
       const p = chrome.runtime.sendMessage({
         type: 'GET_PAGE_LYRICS_STATE',
-        payload: { pipOpen: true },
+        payload: sessionMode === 'pip' ? { pipOpen: true } : { nativeOpen: true },
       });
       if (p && typeof p.then === 'function') {
         p.then((res: PageLyricsPushPayload | { error?: string } | undefined) => {

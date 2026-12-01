@@ -374,6 +374,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   rootEl.addEventListener('pointerleave', hideHoverBar);
   rootEl.addEventListener('pointerout', onPointerOut);
   pipWindow.addEventListener('blur', hideHoverBar);
+  pipWindow.addEventListener('pagehide', clearHoverTimer, { once: true });
   transBtn.addEventListener('click', onToggleTranslation);
 
   let lastMode = '';
@@ -528,6 +529,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       rootEl.removeEventListener('pointerleave', hideHoverBar);
       rootEl.removeEventListener('pointerout', onPointerOut);
       pipWindow.removeEventListener('blur', hideHoverBar);
+      pipWindow.removeEventListener('pagehide', clearHoverTimer);
       transBtn.removeEventListener('click', onToggleTranslation);
       if (!pipWindow.closed) {
         pipWindow.close();

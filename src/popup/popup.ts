@@ -16,9 +16,19 @@ interface StateResponse {
   };
   recentEvents: Array<Record<string, unknown>>;
   appleMusicTabs?: number;
+  nativeOverlay?: {
+    open: boolean;
+    unlocked: boolean;
+    showTrans: boolean;
+  };
   error?: string;
 }
 
+const nativeSection = document.getElementById('nativeSection') as HTMLDivElement;
+const nativeStateVal = document.getElementById('nativeStateVal') as HTMLSpanElement;
+const nativeUnlockBtn = document.getElementById('nativeUnlockBtn') as HTMLButtonElement;
+const nativeTransBtn = document.getElementById('nativeTransBtn') as HTMLButtonElement;
+const nativeCloseBtn = document.getElementById('nativeCloseBtn') as HTMLButtonElement;
 const stateCard = document.getElementById('stateCard') as HTMLDivElement;
 const lyricsCard = document.getElementById('lyricsCard') as HTMLDivElement;
 const probeOut = document.getElementById('probeOut') as HTMLPreElement;
@@ -186,7 +196,22 @@ function buildStateSignature(res: StateResponse | undefined): string {
     Math.ceil((c?.rateLimitRemainingMs ?? 0) / 1000),
     Array.isArray(ev) ? ev.length : 0,
     topEv,
+    res.nativeOverlay?.open ? 1 : 0,
+    res.nativeOverlay?.unlocked ? 1 : 0,
+    res.nativeOverlay?.showTrans ? 1 : 0,
   ].join('|');
+}
+
+function renderNativeSection(overlay: StateResponse['nativeOverlay']) {
+  if (!overlay || !overlay.open) {
+    nativeSection.classList.add('hidden');
+    return;
+  }
+  nativeSection.classList.remove('hidden');
+  nativeStateVal.textContent = overlay.unlocked ? '解锁拖动中（右键/Esc 锁回）' : '已开启（全鼠标穿透）';
+  nativeUnlockBtn.textContent = overlay.unlocked ? '锁定穿透' : '解锁拖动';
+  nativeUnlockBtn.classList.toggle('accent', overlay.unlocked);
+  nativeTransBtn.textContent = overlay.showTrans ? '隐藏译文' : '显示译文';
 }
 
 function renderState(res: StateResponse | undefined) {
@@ -197,6 +222,7 @@ function renderState(res: StateResponse | undefined) {
   lastRenderedStateSig = sig;
 
   if (!res) {
+    renderNativeSection(undefined);
     stateCard.replaceChildren(row('错误', '未收到扩展后台响应'));
     lyricsCard.replaceChildren(row('错误', '未收到扩展后台响应'));
     eventsOut.textContent = '暂无事件。';
@@ -204,10 +230,13 @@ function renderState(res: StateResponse | undefined) {
     return;
   }
   if (res.error) {
+    renderNativeSection(undefined);
     stateCard.replaceChildren(row('错误', res.error));
     lyricsCard.replaceChildren(row('错误', res.error));
     return;
   }
+
+  renderNativeSection(res.nativeOverlay);
 
   const snap = res.snapshot;
   if (!snap || !snap.track) {
@@ -317,6 +346,41 @@ copyBtn.addEventListener('click', async () => {
     statusMsg.textContent = '已复制诊断 JSON 到剪贴板。';
   } catch (err) {
     statusMsg.textContent = `复制失败：${err instanceof Error ? err.message : String(err)}`;
+  }
+});
+
+nativeUnlockBtn.addEventListener('click', async () => {
+  const curUnlocked = Boolean(lastState?.nativeOverlay?.unlocked);
+  try {
+    await chrome.runtime.sendMessage({
+      type: 'NATIVE_CONTROL',
+      payload: { unlocked: !curUnlocked },
+    });
+    await fetchState(false);
+  } catch (err) {
+    statusMsg.textContent = err instanceof Error ? err.message : String(err);
+  }
+});
+
+nativeTransBtn.addEventListener('click', async () => {
+  const curShowTrans = lastState?.nativeOverlay?.showTrans !== false;
+  try {
+    await chrome.runtime.sendMessage({
+      type: 'NATIVE_CONTROL',
+      payload: { showTrans: !curShowTrans },
+    });
+    await fetchState(false);
+  } catch (err) {
+    statusMsg.textContent = err instanceof Error ? err.message : String(err);
+  }
+});
+
+nativeCloseBtn.addEventListener('click', async () => {
+  try {
+    await chrome.runtime.sendMessage({ type: 'NATIVE_CLOSE' });
+    await fetchState(false);
+  } catch (err) {
+    statusMsg.textContent = err instanceof Error ? err.message : String(err);
   }
 });
 

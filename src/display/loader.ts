@@ -15,6 +15,16 @@
     close: () => void;
   }
 
+  interface NativeSessionHandle {
+    close: () => void;
+    toggleUnlock: () => void;
+    toggleTranslation: () => void;
+  }
+
+  type OpenNativeResult =
+    | { ok: true; session: NativeSessionHandle; unlocked: boolean; showTrans: boolean }
+    | { ok: false; notInstalled: boolean; error: string };
+
   const runtimeId = chrome.runtime?.id;
   if (!runtimeId) {
     return;
@@ -41,16 +51,15 @@
 
   const launcherStyle = document.createElement('style');
   launcherStyle.textContent = `
-    .launcher {
+    .pill {
       position: fixed;
       right: 18px;
       bottom: 22px;
       z-index: 2147483640;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
       height: 34px;
-      padding: 0 13px;
+      padding: 0 5px;
       border-radius: 999px;
       border: 1px solid rgba(255, 255, 255, 0.12);
       background: rgba(32, 32, 36, 0.88);
@@ -58,19 +67,47 @@
       font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
       font-size: 12.5px;
       font-weight: 500;
-      cursor: pointer;
-      opacity: 0.62;
+      opacity: 0.64;
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
-      transition: opacity 0.16s ease, background 0.15s ease, transform 0.15s ease;
+      transition: opacity 0.16s ease, background 0.15s ease;
     }
-    .launcher:hover,
-    .launcher:focus-visible,
-    .launcher.is-open {
+    .pill:hover,
+    .pill:focus-within,
+    .pill.is-open {
       opacity: 1;
       background: rgba(42, 42, 46, 0.96);
     }
-    .launcher:hover {
-      transform: translateY(-1px);
+    .seg {
+      border: none;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .seg:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+    }
+    .seg.is-accent {
+      background: rgba(52, 170, 220, 0.18);
+      color: #7dd3f5;
+    }
+    .seg.is-muted {
+      color: rgba(255, 255, 255, 0.44);
+    }
+    .sep {
+      width: 1px;
+      height: 13px;
+      background: rgba(255, 255, 255, 0.14);
+      flex-shrink: 0;
     }
     .dot {
       width: 6px;
@@ -82,25 +119,69 @@
     .dot.active {
       background: #34aadc;
     }
+    .hidden {
+      display: none !important;
+    }
   `;
 
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'launcher';
-  button.title = '打开或关闭桌面置顶双语歌词窗口';
+  const pill = document.createElement('div');
+  pill.className = 'pill';
 
+  // Primary segment: opens Document PiP when closed, or closes PiP when PiP is open.
+  const pipBtn = document.createElement('button');
+  pipBtn.type = 'button';
+  pipBtn.className = 'seg';
+  pipBtn.title = '打开或关闭画中画双语歌词窗口（免安装即用）';
   const dot = document.createElement('span');
   dot.className = 'dot';
-  const label = document.createElement('span');
-  label.textContent = '歌词';
-  button.append(dot, label);
-  shadow.append(launcherStyle, button);
+  const pipLabel = document.createElement('span');
+  pipLabel.textContent = '歌词';
+  pipBtn.append(dot, pipLabel);
+
+  const sep1 = document.createElement('span');
+  sep1.className = 'sep';
+
+  // Secondary segment when closed: opens pure-transparent native overlay.
+  const nativeOpenBtn = document.createElement('button');
+  nativeOpenBtn.type = 'button';
+  nativeOpenBtn.className = 'seg';
+  nativeOpenBtn.textContent = '透明';
+  nativeOpenBtn.title = '开启纯透明鼠标穿透桌面歌词（需先运行一次安装脚本）';
+
+  // Native active controls (shown only while transparent desktop lyrics are open).
+  const nativeDot = document.createElement('span');
+  nativeDot.className = 'dot active';
+
+  const unlockBtn = document.createElement('button');
+  unlockBtn.type = 'button';
+  unlockBtn.className = 'seg hidden';
+  const unlockLabel = document.createElement('span');
+  unlockLabel.textContent = '拖动';
+  unlockBtn.append(nativeDot, unlockLabel);
+  unlockBtn.title = '解锁透明歌词以拖动位置，再次点击锁回鼠标穿透';
+
+  const transBtn = document.createElement('button');
+  transBtn.type = 'button';
+  transBtn.className = 'seg is-accent hidden';
+  transBtn.textContent = '译';
+  transBtn.title = '切换中文译文显示';
+
+  const nativeCloseBtn = document.createElement('button');
+  nativeCloseBtn.type = 'button';
+  nativeCloseBtn.className = 'seg hidden';
+  nativeCloseBtn.textContent = '关闭';
+  nativeCloseBtn.title = '关闭透明桌面歌词并退出渲染进程';
+
+  pill.append(pipBtn, sep1, nativeOpenBtn, unlockBtn, transBtn, nativeCloseBtn);
+  shadow.append(launcherStyle, pill);
 
   (document.documentElement || document.body).appendChild(host);
 
-  let activeSession: PipSessionHandle | null = null;
+  let activePip: PipSessionHandle | null = null;
+  let activeNative: NativeSessionHandle | null = null;
   let opening = false;
   let disposed = false;
+  let hintTimerId: number | null = null;
 
   function isAlive(): boolean {
     try {
@@ -110,21 +191,79 @@
     }
   }
 
-  function setButtonOpen(isOpen: boolean) {
-    button.classList.toggle('is-open', isOpen);
-    dot.classList.toggle('active', isOpen);
-    label.textContent = isOpen ? '关闭歌词' : '歌词';
+  function clearHintTimer() {
+    if (hintTimerId !== null) {
+      window.clearTimeout(hintTimerId);
+      hintTimerId = null;
+    }
+  }
+
+  function flashNativeHint(text: string, tooltip: string) {
+    clearHintTimer();
+    nativeOpenBtn.textContent = text;
+    nativeOpenBtn.title = tooltip;
+    hintTimerId = window.setTimeout(() => {
+      hintTimerId = null;
+      if (!activeNative && !activePip) {
+        nativeOpenBtn.textContent = '透明';
+        nativeOpenBtn.title = '开启纯透明鼠标穿透桌面歌词（需先运行一次安装脚本）';
+      }
+    }, 3800);
+  }
+
+  function updateNativeControlStyles(unlocked: boolean, showTrans: boolean) {
+    unlockLabel.textContent = unlocked ? '锁定' : '拖动';
+    unlockBtn.classList.toggle('is-accent', unlocked);
+    unlockBtn.title = unlocked ? '锁回全鼠标穿透并隐藏定位框' : '解锁透明歌词以拖动位置';
+    transBtn.classList.toggle('is-accent', showTrans);
+    transBtn.classList.toggle('is-muted', !showTrans);
+    transBtn.title = showTrans ? '隐藏中文译文' : '显示中文译文';
+  }
+
+  function syncUiMode() {
+    const pipOpen = activePip !== null;
+    const nativeOpen = activeNative !== null;
+    pill.classList.toggle('is-open', pipOpen || nativeOpen);
+
+    if (nativeOpen) {
+      pipBtn.classList.add('hidden');
+      sep1.classList.add('hidden');
+      nativeOpenBtn.classList.add('hidden');
+      unlockBtn.classList.remove('hidden');
+      transBtn.classList.remove('hidden');
+      nativeCloseBtn.classList.remove('hidden');
+      return;
+    }
+
+    unlockBtn.classList.add('hidden');
+    transBtn.classList.add('hidden');
+    nativeCloseBtn.classList.add('hidden');
+    pipBtn.classList.remove('hidden');
+    dot.classList.toggle('active', pipOpen);
+    pipLabel.textContent = pipOpen ? '关闭歌词' : '歌词';
+    sep1.classList.toggle('hidden', pipOpen);
+    nativeOpenBtn.classList.toggle('hidden', pipOpen);
   }
 
   function teardown() {
     if (disposed) return;
     disposed = true;
-    button.removeEventListener('click', onLauncherClick);
+    clearHintTimer();
+    pipBtn.removeEventListener('click', onPipClick);
+    nativeOpenBtn.removeEventListener('click', onNativeOpenClick);
+    unlockBtn.removeEventListener('click', onUnlockClick);
+    transBtn.removeEventListener('click', onTransClick);
+    nativeCloseBtn.removeEventListener('click', onNativeCloseClick);
     window.removeEventListener('pagehide', onHostPageHide);
-    if (activeSession) {
-      const session = activeSession;
-      activeSession = null;
-      session.close();
+    if (activePip) {
+      const s = activePip;
+      activePip = null;
+      s.close();
+    }
+    if (activeNative) {
+      const s = activeNative;
+      activeNative = null;
+      s.close();
     }
     host.remove();
     if (win.__amLyricsDisplayRuntimeId === runtimeId) {
@@ -133,24 +272,27 @@
   }
 
   function onHostPageHide() {
-    if (activeSession) {
-      const session = activeSession;
-      activeSession = null;
-      session.close();
-      setButtonOpen(false);
+    if (activePip) {
+      const s = activePip;
+      activePip = null;
+      s.close();
     }
+    if (activeNative) {
+      const s = activeNative;
+      activeNative = null;
+      s.close();
+    }
+    syncUiMode();
   }
 
-  async function onLauncherClick() {
+  async function onPipClick() {
     if (!isAlive()) {
       teardown();
       return;
     }
-    if (opening) {
-      return;
-    }
-    if (activeSession) {
-      activeSession.close();
+    if (opening) return;
+    if (activePip) {
+      activePip.close();
       return;
     }
 
@@ -158,7 +300,7 @@
       window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi }
     ).documentPictureInPicture;
     if (!docPip || typeof docPip.requestWindow !== 'function') {
-      label.textContent = '不支持 PiP';
+      pipLabel.textContent = '不支持 PiP';
       return;
     }
 
@@ -190,13 +332,13 @@
         return;
       }
 
-      setButtonOpen(true);
-      activeSession = mod.attachPipSession(openedWin, runtimeId, {
+      activePip = mod.attachPipSession(openedWin, runtimeId, {
         onClose: () => {
-          activeSession = null;
-          setButtonOpen(false);
+          activePip = null;
+          syncUiMode();
         },
       });
+      syncUiMode();
     } catch {
       if (openedWin && !openedWin.closed) {
         try {
@@ -205,13 +347,100 @@
           // Ignore close error on failed mount.
         }
       }
-      setButtonOpen(false);
+      activePip = null;
+      syncUiMode();
     } finally {
       opening = false;
     }
   }
 
-  button.addEventListener('click', onLauncherClick);
+  async function onNativeOpenClick() {
+    if (!isAlive()) {
+      teardown();
+      return;
+    }
+    if (opening || activeNative) return;
+    if (activePip) {
+      activePip.close();
+    }
+
+    opening = true;
+    nativeOpenBtn.textContent = '启动中';
+    try {
+      const mod = (await import(chrome.runtime.getURL('display/native-renderer.js'))) as {
+        openNativeOverlaySession?: (
+          id: string,
+          opts: {
+            onStatusChange?: (s: { unlocked: boolean; showTrans: boolean }) => void;
+            onClose?: (error?: string) => void;
+          }
+        ) => Promise<OpenNativeResult>;
+      };
+
+      if (!isAlive() || typeof mod.openNativeOverlaySession !== 'function') {
+        nativeOpenBtn.textContent = '透明';
+        return;
+      }
+
+      const res = await mod.openNativeOverlaySession(runtimeId, {
+        onStatusChange: (s) => {
+          updateNativeControlStyles(s.unlocked, s.showTrans);
+        },
+        onClose: () => {
+          activeNative = null;
+          nativeOpenBtn.textContent = '透明';
+          syncUiMode();
+        },
+      });
+
+      if (!isAlive()) {
+        if (res.ok) res.session.close();
+        return;
+      }
+
+      if (!res.ok) {
+        flashNativeHint(
+          res.notInstalled ? '需先安装' : '启动失败',
+          res.notInstalled
+            ? '请先运行 scripts\\install-native-host.ps1 注册透明歌词端，或点左侧“歌词”使用画中画'
+            : `透明桌面歌词启动失败：${res.error}`
+        );
+        return;
+      }
+
+      clearHintTimer();
+      activeNative = res.session;
+      updateNativeControlStyles(res.unlocked, res.showTrans);
+      syncUiMode();
+    } catch (err) {
+      flashNativeHint(
+        '启动失败',
+        `透明桌面歌词异常：${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      opening = false;
+    }
+  }
+
+  function onUnlockClick() {
+    activeNative?.toggleUnlock();
+    unlockBtn.blur();
+  }
+
+  function onTransClick() {
+    activeNative?.toggleTranslation();
+    transBtn.blur();
+  }
+
+  function onNativeCloseClick() {
+    activeNative?.close();
+  }
+
+  pipBtn.addEventListener('click', onPipClick);
+  nativeOpenBtn.addEventListener('click', onNativeOpenClick);
+  unlockBtn.addEventListener('click', onUnlockClick);
+  transBtn.addEventListener('click', onTransClick);
+  nativeCloseBtn.addEventListener('click', onNativeCloseClick);
   window.addEventListener('pagehide', onHostPageHide);
   win.__amLyricsDisplayTeardown = teardown;
 })();

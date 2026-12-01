@@ -35,7 +35,7 @@
 ### D-004：MVP 采用三层解耦的 Edge MV3 扩展 + 纯 TypeScript 核心 + 可替换 Document PiP 展示层
 
 - 日期：2026-11-30
-- 状态：生效
+- 状态：部分替代（原预留的 WPF 原生展示层方向已由 D-008 替代）
 - 决定：MVP 采用单一仓库内的 Microsoft Edge Manifest V3 扩展，按“采集层（MusicKit MAIN world）— 匹配与同步核心（纯 TypeScript 模块，可在 Node.js v24 下离线回归测试）— 可插拔展示层（首版 Document PiP）”三层解耦实现；暂不新建独立 PLAN.md，Phase 0 实测依据归本条目，分步实施清单归 PROGRESS.md。
 - 理由与依据：
   - Phase 0 实测结果（2026-11-30，本机 Windows + Edge + 公开歌单 Singles 全部 22 首样本）：
@@ -83,3 +83,22 @@
   - 排序保持严格弱序（可传递），仅在最终选优时对最高置信度内分差 <= 0.03 的候选按时长差升序决胜。
 - 理由与依据：相对纯字面匹配，三道门禁在 22 首 Singles 回归样本上实现网易云已收录 21/21（100%）命中与全量 0/22 错配；放宽 Gate 3 自动展示 #14 这类同歌异版本比直接静默无词更实用，但必须显式提示版本时长差以避免用户误以为同步故障；限制 Gate 2 跨脚本加 500ms 窗口可防止高产歌手未收录曲目随机撞中同歌手其他曲目。
 - 被放弃的备选及影响：放弃直接拒判所有时长差 > 3.5s 的同歌候选（会导致 #14 等单曲/专辑尾奏差版本完全无词），也放弃自动按总时长差拉伸或平推时间轴（尾奏差异下会推歪原本对齐的歌词）。
+
+### D-008：可选纯透明鼠标穿透桌面歌词采用系统内置 csc.exe + 纯 Win32 Layered Window + 零托盘 Edge Native Messaging（方案 2B）
+
+- 日期：2026-12-01
+- 状态：生效（替代 D-004 中原预留的 WPF 展示层方向，并界定与 D-005 零运行期落盘的边界）
+- 决定：
+  - 在保留纯扩展 Document PiP 作为免注册即用展示层的前提下，新增可选的纯透明（背景 `alpha = 0`，仅歌词不透明）与鼠标全穿透原生桌面歌词展示层，两者共享 `src/display/session.ts` 且运行期互斥。
+  - 原生渲染端（`src/native/lyrics-overlay.cs`）采用方案 2B：纯文本单文件 C#（仅引用 Windows 10/11 预装 `System.Drawing.dll`，绝不引入 WinForms、WPF 或硬件 D3D11/Direct2D-WARP），使用 `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT` 与 `UpdateLayeredWindow`、GDI+ `DrawString`（利用系统 Font Linking 避免中日英混排缺字）加纯 CPU 膨胀描边与盒式柔暗影合成 32bpp 预乘 BGRA，并启用 Per-Monitor V2 DPI 感知。
+  - 通信与生命周期：采用零托盘 Edge Native Messaging（`chrome.runtime.connectNative` 匿名 stdio 管道、GUI 子系统直连 `.exe`），在 `src/manifest.json` 固定 RSA 公钥 `key`（私钥不留存）锁定跨机扩展 ID；提供由用户显式执行的幂等脚本 `scripts/install-native-host.ps1`（用系统内置 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 现场编出 `dist/native/lyrics-overlay.exe` 并写入单条免管理员权限的 `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.amlyrics.desktop_overlay`）与 `scripts/uninstall-native-host.ps1`（彻底清理）。同步仍由扩展侧 `session.ts` 驱动（薄渲染端，每句推一条精简帧 JSON），关窗或断连遇 `stdin` EOF 立即退出进程。
+  - 零落盘边界：D-005 约束的是运行期用户数据落盘；一次性 `HKCU` 注册与 `dist/native/` 属于操作系统 IPC 安装足迹，原生进程运行期不写配置、缓存或日志，拖动坐标仅经 Native Messaging 暂存于浏览器会话内存 `chrome.storage.session`。
+- 理由与依据：
+  - 浏览器内核物理边界：Edge/Chromium 扩展与 Document PiP 无法实现窗口级纯透明露桌面与鼠标穿透，必须在外部引入极薄原生 Win32 窗口。
+  - 跨机零外部依赖优先：用户强调工具后续会移至其他全新 Windows 10/11 电脑使用且尽量少偏离纯扩展；方案 2B 编译期与运行期均为零外部安装依赖（无需装 `.NET 10 Runtime`、`VC++ Redistributable`、C++ 编译器、Python 或 WebView2），且本机现场用微软内置 `csc.exe` 编译可显著降低未签名跨机二进制的 Windows Defender 误报。
+  - 本机 Windows 11 (`10.0.26200`) Spike 实测数据（2026-12-01）：编译耗时 `409 ms`，产物体积 `25.0 KB`（`25,600 bytes`），冷启就绪 `121 ms`，渲染双语与解锁框后 `PrivateMemorySize64 = 16.77 MB`（`WorkingSet64 = 26.07 MB`），加载模块中 `d3d11`/`dxgi`/`d2d1`/`d3d10warp`/显卡驱动/WinForms/WPF 均为零（0 MB 显存），1.5 秒空闲 CPU 增量 `0.0 ms`，关闭/EOF 后 `15–24 ms` 退出码 0 干净结束。
+- 被放弃的备选及影响：
+  - 放弃 WPF / WinUI 3 / WebView2 / Electron：内存与框架依赖过重（35–200+ MB）。
+  - 放弃硬件 DirectComposition + D3D11 与 Direct2D WIC 软件模式：前者拉入 30–100 MB 显卡驱动 DLL，后者在 Windows 上底层仍拉起 `d2d1.dll` + `d3d10warp.dll` 导致内存与方案 2B 相当却增加大量 COM 代码复杂度。
+  - 放弃本地 `127.0.0.1` WebSocket 与系统托盘常驻：违背“不开歌词 0 进程、全部在扩展内控制”的目标。
+  - 保留方案 2A（纯 C++ 静态/UCRT + 仅 `dwrite.dll` 蒙版描边，预估约 3–6 MB）作为后续可选极限省内存替代项：因 Native Messaging 帧协议语言无关，将来可原地替换 `lyrics-overlay.exe` 而不改动扩展代码。
