@@ -8,28 +8,27 @@
 
 ## 当前状态
 
-已按方案 B 完成原生透明歌词默认布局与锁定态透明度调整（显示器完整高度 `16.5%` 视觉居中、最大宽度收敛在 `56%` 屏宽、锁定态默认 `85%` 不透明度且解锁拖动框仍为 `100%`）；源码编译与 35/35 离线单测均已通过。由于当前用户桌面正运行旧版 `dist/native/lyrics-overlay.exe` 导致文件被占用，未强制终止进程，待用户执行一次安装脚本重编并在游戏/桌面实测反馈。
+已修复 `src/collector/main-world.ts` 中 `MusicKit` 整秒跳变边沿可能被 `500ms` 节流延迟导致回退时钟偏慢的问题，并已重编 `dist/`（20 文件）与通过 35/35 离线单测；工作区待用户在 `edge://extensions/` 刷新 `dist/`（并按需执行 `scripts\install-native-host.ps1` 更新运行中的 `lyrics-overlay.exe`）后实机验证。
 
 ## 最近完成
 
-- 兼顾 1080p 游戏顶部 HUD（CS2/Apex/Valorant）与桌面浏览场景的默认布局与静态微淡（`src/native/lyrics-overlay.cs`）：
-  - **默认位置（完整屏高 16.5% 视觉居中）**：改为通过 `MONITORINFO` 同时读取显示器完整区域 `rcMonitor` 与工作区 `rcWork`，`ComputeDefaultPosition` 以显示器完整高度 `16.5%` 作为歌词视觉中心（1080p 上 `y = 178 px`）并按工作区夹紧。
-  - **宽度上限（56% 屏宽）**：`ComputeTargetSize` 统一约束最大宽度为 `Math.Min(ScalePx(920), Math.Min(workW - ScalePx(32), round(monW * 0.56)))`，供 `ComputeDefaultPosition`、`EnsureSurfaceBuffers` 与 `WM_EXITSIZEMOVE` 共用（1080p 100% 保持 `920 px`，125% 收敛至 `1075 px`）。
-  - **锁定态 85% 不透明度**：在 `UpdateLayeredWindow` 的 `BLENDFUNCTION.SourceConstantAlpha` 中对锁定穿透态应用 `217`（约 `85%`），解锁拖动框保持 `255`（`100%`），由 Windows DWM 合成器直接缩放，零新增 UI 开关与零额外 CPU 像素计算。
+- 修复 `MusicKit` 整秒跳变边沿节流滞后（`src/collector/main-world.ts`）：
+  - 在展示层开启时，计算 `wholeSecChanged = Math.floor(currentTimeSec) !== Math.floor(lastTimeSec)`；整秒跳变边沿立即放行，不再被 `TIME_THROTTLE_MS = 500` 丢弃导致 `musickit` 回退锚点晚 `250–500ms`。
+  - 同秒内重复的 `playbackTimeDidChange` 滴答直接丢弃，在零 Service Worker 唤醒前提下还将稳态页内消息频率从约 `2 次/秒` 降到 `1 次/秒`；未打开展示层时仍维持零稳态滴答与零 DOM 扫描。
 
 ### 验证状态
 
 - 已验证：
-  - 使用本机 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /codepage:65001` 编译 `src/native/lyrics-overlay.cs` 至临时验证产物：退出码 0，产物 `31,232` 字节，无警告无报错。
+  - `npm.cmd run build`：零依赖构建 20 个文件到 `dist/`，保留 `dist/native/`。
+  - `node --check dist/collector/main-world.js`：语法校验通过。
   - `npm.cmd test`：35/35 离线单测与 22 首 Singles 回归样本全部通过。
 - 未验证：
-  - 未覆盖写入工作区 `dist/native/lyrics-overlay.exe`（当前运行中的旧版进程占用该文件，未强制结束用户运行中的桌面歌词）。
-  - 游戏（无边框窗口化）与桌面实机观感（16.5% 高度、56% 宽度、85% 透明度是否合适或需要改多档）。
+  - Edge 实机连续自动连播切歌时的同步紧密度，以及通过控制台 `diff` 确认剩余快慢是否为网易云歌词时间轴/跨平台片头静音差本身。
 
 ## 下一步
 
-1. 用户运行 `powershell -ExecutionPolicy Bypass -File scripts\install-native-host.ps1` 自动停止旧进程并现场重编 `dist/native/lyrics-overlay.exe`（若此前在当前会话拖动过位置，需在 `edge://extensions/` 刷新一次扩展以清空会话记忆坐标，直接按新默认位置打开）。
-2. 在桌面和无边框窗口化游戏中实测 `16.5%` 高度、`56%` 宽度与 `85%` 透明度的观感；若需要针对桌面/游戏切换不同透明度，再按方案 C 扩展弹窗多档切换。
+1. 用户在 `edge://extensions/` 点击刷新 `dist/` 并重新加载 `music.apple.com` 标签页（若尚未重编前一条的 `16.5%` 高度 / `56%` 宽度 / `85%` 透明度原生端，可一并运行 `powershell -ExecutionPolicy Bypass -File scripts\install-native-host.ps1`）。
+2. 如刷新后仍有单曲略快或略慢，用 F12 控制台查看 `audio - mk` 差值确认是否为网易云自身时间轴误差，再决定是否按需补弹窗级临时偏移。
 
 ## 阻塞项
 

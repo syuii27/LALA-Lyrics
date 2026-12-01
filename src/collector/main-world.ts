@@ -153,9 +153,18 @@
       expectedTimeSec !== null &&
       Math.abs(currentTimeSec - expectedTimeSec) >= SEEK_DRIFT_THRESHOLD_SEC;
 
-    // When PiP is closed, drop steady-state time ticks completely to avoid DOM queries and message churn.
+    const wholeSecChanged =
+      currentTimeSec !== null &&
+      (lastTimeSec === null || Math.floor(currentTimeSec) !== Math.floor(lastTimeSec));
+
+    // When no display is open, drop steady-state time ticks completely to avoid DOM queries and message churn.
+    // When a display is open, pass integer-second transitions immediately (avoiding 500ms throttle lag in
+    // MusicKit fallback mode) and drop redundant same-second playbackTimeDidChange ticks.
     if (!force && !trackChanged && !playStateChanged && !jumped) {
-      if (!pipOpen || now - lastEmitAtMs < TIME_THROTTLE_MS) {
+      if (!pipOpen) {
+        return;
+      }
+      if (!wholeSecChanged && (eventName === 'playbackTimeDidChange' || now - lastEmitAtMs < TIME_THROTTLE_MS)) {
         return;
       }
     }
