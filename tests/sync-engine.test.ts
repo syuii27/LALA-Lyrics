@@ -249,6 +249,34 @@ test('reconcileClockAnchor prefers sub-second <audio>, interpolates between hard
   });
   assert.equal(stalledAnchor.baseTimeMs, 10_000);
   assert.equal(stalledAnchor.anchorPerfMs, 1200);
+
+  // Cumulative MSE gapless <audio>.currentTime (e.g. 222.4s while MusicKit reports track-relative 5s)
+  // must NEVER hijack the clock even when justSwitchedTrack is false -> falls back to MusicKit time.
+  const mseGapless = reconcileClockAnchor(null, {
+    audioCurrentTimeSec: 222.412,
+    audioPaused: false,
+    audioPlaybackRate: 1,
+    musicKitCurrentTimeSec: 5,
+    musicKitIsPlaying: true,
+    durationMs: 240_000,
+    nowPerfMs: 3000,
+    justSwitchedTrack: false,
+  });
+  assert.equal(mseGapless.source, 'musickit');
+  assert.equal(mseGapless.baseTimeMs, 5000);
+
+  // <audio>.currentTime exceeding track duration (cumulative timeline beyond song end) is also rejected
+  const overflowAudio = reconcileClockAnchor(null, {
+    audioCurrentTimeSec: 310.5,
+    audioPaused: false,
+    audioPlaybackRate: 1,
+    musicKitCurrentTimeSec: null,
+    musicKitIsPlaying: true,
+    durationMs: 217_280,
+    nowPerfMs: 4000,
+    justSwitchedTrack: false,
+  });
+  assert.equal(overflowAudio.source, 'none');
 });
 
 test('buildDisplayViewState covers all boundary states and blocks stale cross-track lyrics', () => {

@@ -76,6 +76,8 @@ const DRIFT_REANCHOR_MS = 120;
 const TRACK_SWITCH_MK_START_SEC = 2.0;
 const TRACK_SWITCH_STALE_AUDIO_SEC = 1.5;
 const TRACK_SWITCH_STALE_AUDIO_NO_MK_SEC = 5.0;
+const AUDIO_MK_MAX_DIVERGENCE_SEC = 2.5;
+const AUDIO_DURATION_OVERFLOW_SEC = 2.0;
 const MUSICKIT_MAX_INTERPOLATION_LEAD_MS = 1500;
 const DEFAULT_MIN_WAKE_DELAY_MS = 20;
 const DEFAULT_MAX_WAKE_DELAY_MS = 1500;
@@ -182,7 +184,19 @@ export function reconcileClockAnchor(
         (sample.audioCurrentTimeSec as number) > TRACK_SWITCH_STALE_AUDIO_SEC
       : (sample.audioCurrentTimeSec as number) > TRACK_SWITCH_STALE_AUDIO_NO_MK_SEC);
 
-  if (hasAudio && !audioLooksStaleAfterSwitch) {
+  // Guard against cumulative MSE gapless <audio>.currentTime offsets or stale outgoing <audio>
+  // elements whose timestamp diverges wildly from track-relative MusicKit time or exceeds track duration.
+  const audioDivergedFromMk =
+    hasAudio &&
+    hasMk &&
+    Math.abs((sample.audioCurrentTimeSec as number) - (sample.musicKitCurrentTimeSec as number)) >
+      AUDIO_MK_MAX_DIVERGENCE_SEC;
+  const audioExceedsTrackDuration =
+    hasAudio &&
+    safeDurationMs > 0 &&
+    (sample.audioCurrentTimeSec as number) > safeDurationMs / 1000 + AUDIO_DURATION_OVERFLOW_SEC;
+
+  if (hasAudio && !audioLooksStaleAfterSwitch && !audioDivergedFromMk && !audioExceedsTrackDuration) {
     const audioMs = (sample.audioCurrentTimeSec as number) * 1000;
     const isPlaying = sample.audioPaused !== null ? !sample.audioPaused : sample.musicKitIsPlaying;
     const rate =

@@ -30,14 +30,25 @@ export interface DisplaySessionOptions {
 
 const CHANNEL = 'AM_LYRICS_COLLECTOR_V1';
 
-function findPreferredAudioElement(): HTMLAudioElement | null {
+function findPreferredAudioElement(targetMkTimeSec: number | null): HTMLAudioElement | null {
   const audios = Array.from(document.querySelectorAll('audio'));
   if (audios.length === 0) return null;
-  return (
-    audios.find((a) => !a.paused && a.readyState > 0 && Number.isFinite(a.currentTime)) ??
-    audios.find((a) => a.readyState > 0 && Number.isFinite(a.currentTime)) ??
-    audios[0]
-  );
+  const ready = audios.filter((a) => a.readyState > 0 && Number.isFinite(a.currentTime));
+  const playing = ready.filter((a) => !a.paused);
+  const pool = playing.length > 0 ? playing : ready;
+  if (pool.length === 0) return audios[0];
+  if (pool.length === 1 || targetMkTimeSec === null) return pool[0];
+  // When multiple <audio> elements exist (e.g. gapless preload/crossfade), pick the one closest to MusicKit time.
+  let best = pool[0];
+  let bestDiff = Math.abs(best.currentTime - targetMkTimeSec);
+  for (let i = 1; i < pool.length; i += 1) {
+    const diff = Math.abs(pool[i].currentTime - targetMkTimeSec);
+    if (diff < bestDiff) {
+      best = pool[i];
+      bestDiff = diff;
+    }
+  }
+  return best;
 }
 
 /**
@@ -123,7 +134,7 @@ export function createDisplaySession(
   }
 
   function captureOutgoingAudioTime(): number | null {
-    const audio = boundAudio?.isConnected ? boundAudio : findPreferredAudioElement();
+    const audio = boundAudio?.isConnected ? boundAudio : findPreferredAudioElement(musicKitTimeSec);
     if (audio && audio.readyState > 0 && Number.isFinite(audio.currentTime)) {
       return audio.currentTime;
     }
@@ -150,17 +161,24 @@ export function createDisplaySession(
     boundAudio.removeEventListener('waiting', onAudioEvent);
     boundAudio.removeEventListener('ratechange', onAudioEvent);
     boundAudio.removeEventListener('ended', onAudioEvent);
-    boundAudio.removeEventListener('seeking', onAudioReset);
-    boundAudio.removeEventListener('seeked', onAudioReset);
-    boundAudio.removeEventListener('loadedmetadata', onAudioReset);
-    boundAudio.removeEventListener('emptied', onAudioReset);
-    boundAudio.removeEventListener('durationchange', onAudioReset);
+    boundAudio.removeEventListener('seeking', onAudioSeek);
+    boundAudio.removeEventListener('seeked', onAudioSeek);
+    boundAudio.removeEventListener('loadedmetadata', onAudioMediaChange);
+    boundAudio.removeEventListener('emptied', onAudioMediaChange);
+    boundAudio.removeEventListener('durationchange', onAudioMediaChange);
     boundAudio = null;
   }
 
   function ensureAudioBound(forceRescan = false): HTMLAudioElement | null {
+    const audioDiverged =
+      boundAudio !== null &&
+      musicKitTimeSec !== null &&
+      boundAudio.readyState > 0 &&
+      Number.isFinite(boundAudio.currentTime) &&
+      Math.abs(boundAudio.currentTime - musicKitTimeSec) > 2.5;
     if (
       !forceRescan &&
+      !audioDiverged &&
       boundAudio &&
       boundAudio.isConnected &&
       boundAudio.readyState > 0 &&
@@ -168,7 +186,7 @@ export function createDisplaySession(
     ) {
       return boundAudio;
     }
-    const audio = findPreferredAudioElement();
+    const audio = findPreferredAudioElement(musicKitTimeSec);
     if (audio === boundAudio) return audio;
     detachAudioListeners();
     if (audio) {
@@ -179,18 +197,27 @@ export function createDisplaySession(
       audio.addEventListener('waiting', onAudioEvent);
       audio.addEventListener('ratechange', onAudioEvent);
       audio.addEventListener('ended', onAudioEvent);
-      audio.addEventListener('seeking', onAudioReset);
-      audio.addEventListener('seeked', onAudioReset);
-      audio.addEventListener('loadedmetadata', onAudioReset);
-      audio.addEventListener('emptied', onAudioReset);
-      audio.addEventListener('durationchange', onAudioReset);
+      audio.addEventListener('seeking', onAudioSeek);
+      audio.addEventListener('seeked', onAudioSeek);
+      audio.addEventListener('loadedmetadata', onAudioMediaChange);
+      audio.addEventListener('emptied', onAudioMediaChange);
+      audio.addEventListener('durationchange', onAudioMediaChange);
     }
     return audio;
   }
 
-  function onAudioReset() {
+  function onAudioSeek() {
     justSwitchedTrack = false;
     outgoingAudioTimeSec = null;
+    clockAnchor = null;
+    // Request a local-only MusicKit snapshot (0 SW wakeups) so musicKitTimeSec aligns immediately after seek.
+    window.postMessage({ channel: CHANNEL, type: 'REQUEST_LOCAL_SNAPSHOT' }, window.location.origin);
+    syncAndRender(true);
+  }
+
+  function onAudioMediaChange() {
+    // Do not blindly clear justSwitchedTrack on durationchange/loadedmetadata (MSE gapless appends
+    // can fire these before <audio>.currentTime aligns with the new track).
     clockAnchor = null;
     syncAndRender(true);
   }
@@ -312,11 +339,19 @@ export function createDisplaySession(
 
     if (prevKey !== nextKey) {
       switchTrack(nextTrack, payload.snapshot.rawCurrentTimeSec);
-    } else {
-      activeTrack = nextTrack;
-      if (payload.snapshot.rawCurrentTimeSec !== null) {
-        musicKitTimeSec = payload.snapshot.rawCurrentTimeSec;
-      }
+      resolvedLyrics =
+        payload.resolvedLyrics && nextKey && payload.resolvedLyrics.trackKey === nextKey
+          ? payload.resolvedLyrics
+          : null;
+      resolving = Boolean(payload.resolving);
+      scheduleCooldownRetry(resolvedLyrics);
+      syncAndRender(true);
+      return;
+    }
+
+    activeTrack = nextTrack;
+    if (payload.snapshot.rawCurrentTimeSec !== null) {
+      musicKitTimeSec = payload.snapshot.rawCurrentTimeSec;
     }
 
     resolvedLyrics =
@@ -382,7 +417,7 @@ export function createDisplaySession(
     if (nextKey !== prevKey) {
       switchTrack(snap.track, snap.rawCurrentTimeSec);
       resolving = resolvedLyrics === null;
-      syncAndRender(false);
+      syncAndRender(true);
       return;
     }
 

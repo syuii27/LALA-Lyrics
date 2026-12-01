@@ -100,7 +100,12 @@
     }
   }
 
-  function emitSnapshot(eventName: string, force: boolean, eventTimeSec?: number) {
+  function emitSnapshot(
+    eventName: string,
+    force: boolean,
+    eventTimeSec?: number,
+    allowSwForward = true
+  ) {
     const now = Date.now();
     const mk = attachedInstance ?? getMusicKitInstance();
 
@@ -202,7 +207,7 @@
     lastTimeSec = currentTimeSec;
 
     // Only state transitions and explicit snapshot requests need to wake the MV3 service worker.
-    const forwardToSw = force || trackChanged || playStateChanged;
+    const forwardToSw = allowSwForward && (force || trackChanged || playStateChanged);
     window.postMessage(
       { channel: CHANNEL, type: 'PLAYBACK_RAW', payload, forwardToSw },
       window.location.origin
@@ -284,6 +289,9 @@
     if (data.type === 'REQUEST_SNAPSHOT') {
       attachMusicKit();
       emitSnapshot('snapshotRequested', true);
+    } else if (data.type === 'REQUEST_LOCAL_SNAPSHOT') {
+      attachMusicKit();
+      emitSnapshot('localSnapshotRequested', true, undefined, false);
     } else if (data.type === 'PIP_VISIBILITY') {
       pipOpen = Boolean(data.open);
       if (pipOpen && !attachedInstance) {
