@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -23,8 +24,6 @@ namespace AmLyricsNativeOverlay
         public bool HasTranslation = false;
         public bool Unlocked = false;
         public bool HasInitPos = false;
-        public int InitX = 0;
-        public int InitY = 0;
     }
 
     internal static class Native
@@ -42,18 +41,21 @@ namespace AmLyricsNativeOverlay
 
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
-        public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_FRAMECHANGED = 0x0020;
 
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
 
         public const uint WM_DESTROY = 0x0002;
+        public const uint WM_MOVE = 0x0003;
         public const uint WM_CLOSE = 0x0010;
+        public const uint WM_DISPLAYCHANGE = 0x007E;
         public const uint WM_KEYDOWN = 0x0100;
         public const uint WM_LBUTTONDOWN = 0x0201;
         public const uint WM_RBUTTONUP = 0x0205;
         public const uint WM_NCLBUTTONDOWN = 0x00A1;
+        public const uint WM_ENTERSIZEMOVE = 0x0231;
         public const uint WM_EXITSIZEMOVE = 0x0232;
         public const uint WM_DPICHANGED = 0x02E0;
         public const uint WM_APP_CMD = 0x8001;
@@ -68,6 +70,9 @@ namespace AmLyricsNativeOverlay
         public const uint SPI_GETWORKAREA = 0x0030;
         public const uint MONITOR_DEFAULTTONULL = 0;
         public const uint MONITOR_DEFAULTTOPRIMARY = 1;
+        public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        public const int MDT_EFFECTIVE_DPI = 0;
 
         public const int STD_INPUT_HANDLE = -10;
         public const int STD_OUTPUT_HANDLE = -11;
@@ -114,6 +119,15 @@ namespace AmLyricsNativeOverlay
             public int Top;
             public int Right;
             public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO
+        {
+            public uint cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -168,6 +182,9 @@ namespace AmLyricsNativeOverlay
         [DllImport("user32.dll")]
         public static extern uint GetDpiForWindow(IntPtr hwnd);
 
+        [DllImport("shcore.dll")]
+        public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
         [DllImport("user32.dll")]
         public static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
 
@@ -215,6 +232,9 @@ namespace AmLyricsNativeOverlay
 
         [DllImport("user32.dll")]
         public static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(
@@ -270,6 +290,18 @@ namespace AmLyricsNativeOverlay
             ref BLENDFUNCTION pblend,
             int dwFlags);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UpdateLayeredWindow(
+            IntPtr hwnd,
+            IntPtr hdcDst,
+            IntPtr pptDst,
+            ref SIZE psize,
+            IntPtr hdcSrc,
+            ref POINT pptSrc,
+            uint crKey,
+            ref BLENDFUNCTION pblend,
+            int dwFlags);
+
         [DllImport("user32.dll")]
         public static extern IntPtr GetDC(IntPtr hWnd);
 
@@ -281,6 +313,12 @@ namespace AmLyricsNativeOverlay
 
         [DllImport("user32.dll")]
         public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
 
         [DllImport("gdi32.dll", SetLastError = true)]
         public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
@@ -401,8 +439,8 @@ namespace AmLyricsNativeOverlay
                             if (i + 4 <= n)
                             {
                                 int code;
-                                if (int.TryParse(s.Substring(i, 4), System.Globalization.NumberStyles.HexNumber,
-                                    System.Globalization.CultureInfo.InvariantCulture, out code))
+                                if (int.TryParse(s.Substring(i, 4), NumberStyles.HexNumber,
+                                    CultureInfo.InvariantCulture, out code))
                                 {
                                     sb.Append((char)code);
                                 }
@@ -451,14 +489,13 @@ namespace AmLyricsNativeOverlay
                     i++;
                 }
                 double num;
-                if (double.TryParse(s.Substring(start, i - start), System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out num))
+                if (double.TryParse(s.Substring(start, i - start), NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out num))
                 {
                     return num;
                 }
                 return 0.0;
             }
-            // Skip nested objects/arrays safely if ever present.
             if (c == '{' || c == '[')
             {
                 int depth = 0;
@@ -535,6 +572,7 @@ namespace AmLyricsNativeOverlay
         private int _winY;
         private int _bufWidth;
         private int _bufHeight;
+        private bool _isDragging;
 
         private IntPtr _memDC = IntPtr.Zero;
         private IntPtr _dibBitmap = IntPtr.Zero;
@@ -548,6 +586,15 @@ namespace AmLyricsNativeOverlay
         private byte[] _ambientTmpBuf;
         private byte[] _ambientBuf;
         private readonly byte[] _gammaLut = BuildGammaLut(0.76);
+
+        private readonly Dictionary<string, Font> _fontCache = new Dictionary<string, Font>(StringComparer.Ordinal);
+        private StringFormat _centerFmt;
+        private StringFormat _measureFmt;
+        private StringFormat _warnFmt;
+        private byte[] _cachedUnlockedPlate;
+        private int _cachedPlateDpi;
+        private int _cachedPlateW;
+        private int _cachedPlateH;
 
         private Rectangle _lockBtnRect;
         private Rectangle _closeBtnRect;
@@ -572,6 +619,8 @@ namespace AmLyricsNativeOverlay
             _hStdin = Native.GetStdHandle(Native.STD_INPUT_HANDLE);
             _hStdout = Native.GetStdHandle(Native.STD_OUTPUT_HANDLE);
 
+            InitStringFormats();
+
             _wndProcKeepAlive = WndProc;
             IntPtr hInstance = Native.GetModuleHandle(null);
             const string className = "AmLyricsPureTransparentOverlayV1";
@@ -582,7 +631,7 @@ namespace AmLyricsNativeOverlay
                 style = 0,
                 lpfnWndProc = _wndProcKeepAlive,
                 hInstance = hInstance,
-                hCursor = Native.LoadCursor(IntPtr.Zero, new IntPtr(32512)), // IDC_ARROW
+                hCursor = Native.LoadCursor(IntPtr.Zero, new IntPtr(32512)),
                 lpszClassName = className
             };
 
@@ -591,11 +640,7 @@ namespace AmLyricsNativeOverlay
                 return 1;
             }
 
-            Native.RECT workArea;
-            if (!Native.SystemParametersInfo(Native.SPI_GETWORKAREA, 0, out workArea, 0))
-            {
-                workArea = new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
-            }
+            Native.RECT workArea = GetPrimaryWorkArea();
 
             int exStyle = Native.WS_EX_LAYERED
                 | Native.WS_EX_TOPMOST
@@ -624,8 +669,8 @@ namespace AmLyricsNativeOverlay
 
             _dpi = ReadWindowDpi(_hwnd);
             ComputeDefaultPosition(workArea);
-            EnsureSurfaceBuffers();
-            RenderAndPresent();
+            EnsureSurfaceBuffers(workArea);
+            RenderAndPresent(true);
 
             var readerThread = new Thread(StdinReaderLoop);
             readerThread.IsBackground = true;
@@ -642,6 +687,22 @@ namespace AmLyricsNativeOverlay
 
             _exiting = true;
             return 0;
+        }
+
+        private void InitStringFormats()
+        {
+            _centerFmt = new StringFormat(StringFormat.GenericTypographic);
+            _centerFmt.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+            _centerFmt.Alignment = StringAlignment.Center;
+            _centerFmt.LineAlignment = StringAlignment.Near;
+            _centerFmt.Trimming = StringTrimming.EllipsisCharacter;
+
+            _measureFmt = new StringFormat(StringFormat.GenericTypographic);
+            _measureFmt.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+
+            _warnFmt = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.NoClip);
+            _warnFmt.Alignment = StringAlignment.Far;
+            _warnFmt.LineAlignment = StringAlignment.Near;
         }
 
         private static void EnablePerMonitorDpiV2()
@@ -670,6 +731,58 @@ namespace AmLyricsNativeOverlay
             return 96;
         }
 
+        private int ReadMonitorDpi(IntPtr hMonitor)
+        {
+            if (hMonitor != IntPtr.Zero)
+            {
+                try
+                {
+                    uint dx, dy;
+                    if (Native.GetDpiForMonitor(hMonitor, Native.MDT_EFFECTIVE_DPI, out dx, out dy) == 0 && dx >= 72 && dx <= 480)
+                    {
+                        return (int)dx;
+                    }
+                }
+                catch { }
+            }
+            return _dpi;
+        }
+
+        private static Native.RECT GetPrimaryWorkArea()
+        {
+            Native.RECT workArea;
+            if (Native.SystemParametersInfo(Native.SPI_GETWORKAREA, 0, out workArea, 0))
+            {
+                return workArea;
+            }
+            return new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
+        }
+
+        private static bool TryGetMonitorWorkArea(IntPtr hMonitor, out Native.RECT workArea)
+        {
+            if (hMonitor != IntPtr.Zero)
+            {
+                var mi = new Native.MONITORINFO { cbSize = (uint)Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+                if (Native.GetMonitorInfo(hMonitor, ref mi))
+                {
+                    workArea = mi.rcWork;
+                    return true;
+                }
+            }
+            workArea = GetPrimaryWorkArea();
+            return false;
+        }
+
+        private Native.RECT GetCurrentMonitorWorkArea()
+        {
+            IntPtr mon = _hwnd != IntPtr.Zero
+                ? Native.MonitorFromWindow(_hwnd, Native.MONITOR_DEFAULTTONEAREST)
+                : IntPtr.Zero;
+            Native.RECT rc;
+            TryGetMonitorWorkArea(mon, out rc);
+            return rc;
+        }
+
         private int ScalePx(int dip)
         {
             return Math.Max(1, (int)Math.Round(dip * (_dpi / 96.0)));
@@ -686,13 +799,43 @@ namespace AmLyricsNativeOverlay
             _winY = workArea.Bottom - _bufHeight - ScalePx(24);
         }
 
-        private void EnsureSurfaceBuffers()
+        private void ClampPositionToWorkArea(Native.RECT workArea)
         {
-            Native.RECT workArea;
-            if (!Native.SystemParametersInfo(Native.SPI_GETWORKAREA, 0, out workArea, 0))
+            int maxLeft = Math.Max(workArea.Left, workArea.Right - _bufWidth);
+            int maxTop = Math.Max(workArea.Top, workArea.Bottom - _bufHeight);
+            _winX = Clamp(_winX, workArea.Left, maxLeft);
+            _winY = Clamp(_winY, workArea.Top, maxTop);
+        }
+
+        private void ClearFontCache()
+        {
+            foreach (Font f in _fontCache.Values)
             {
-                workArea = new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
+                try { f.Dispose(); } catch { }
             }
+            _fontCache.Clear();
+        }
+
+        private Font GetCachedFont(string family, float px, FontStyle style)
+        {
+            int pxKey = (int)Math.Round(px * 2.0f);
+            string key = family + "|" + pxKey.ToString(CultureInfo.InvariantCulture) + "|" + ((int)style).ToString(CultureInfo.InvariantCulture);
+            Font cached;
+            if (_fontCache.TryGetValue(key, out cached))
+            {
+                return cached;
+            }
+            if (_fontCache.Count > 32)
+            {
+                ClearFontCache();
+            }
+            var created = new Font(family, pxKey * 0.5f, style, GraphicsUnit.Pixel);
+            _fontCache[key] = created;
+            return created;
+        }
+
+        private void EnsureSurfaceBuffers(Native.RECT workArea)
+        {
             int workW = Math.Max(320, workArea.Right - workArea.Left);
             int targetW = Math.Max(280, Math.Min(ScalePx(BASE_WIDTH_DIP), workW - ScalePx(32)));
             int targetH = Math.Max(80, ScalePx(BASE_HEIGHT_DIP));
@@ -711,6 +854,10 @@ namespace AmLyricsNativeOverlay
             try
             {
                 _memDC = Native.CreateCompatibleDC(screenDC);
+                if (_memDC == IntPtr.Zero)
+                {
+                    return;
+                }
                 var bmi = new Native.BITMAPINFO();
                 bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(Native.BITMAPINFOHEADER));
                 bmi.bmiHeader.biWidth = _bufWidth;
@@ -720,7 +867,10 @@ namespace AmLyricsNativeOverlay
                 bmi.bmiHeader.biCompression = 0; // BI_RGB
 
                 _dibBitmap = Native.CreateDIBSection(screenDC, ref bmi, 0, out _dibBits, IntPtr.Zero, 0);
-                _oldBitmap = Native.SelectObject(_memDC, _dibBitmap);
+                if (_dibBitmap != IntPtr.Zero)
+                {
+                    _oldBitmap = Native.SelectObject(_memDC, _dibBitmap);
+                }
             }
             finally
             {
@@ -734,6 +884,7 @@ namespace AmLyricsNativeOverlay
             _contactBuf = new byte[pixels];
             _ambientTmpBuf = new byte[pixels];
             _ambientBuf = new byte[pixels];
+            _cachedUnlockedPlate = null;
         }
 
         private void ReleaseSurfaceBuffers()
@@ -743,63 +894,76 @@ namespace AmLyricsNativeOverlay
                 _maskBitmap.Dispose();
                 _maskBitmap = null;
             }
+            if (_memDC != IntPtr.Zero && _oldBitmap != IntPtr.Zero)
+            {
+                Native.SelectObject(_memDC, _oldBitmap);
+                _oldBitmap = IntPtr.Zero;
+            }
+            if (_dibBitmap != IntPtr.Zero)
+            {
+                Native.DeleteObject(_dibBitmap);
+                _dibBitmap = IntPtr.Zero;
+            }
             if (_memDC != IntPtr.Zero)
             {
-                if (_oldBitmap != IntPtr.Zero)
-                {
-                    Native.SelectObject(_memDC, _oldBitmap);
-                    _oldBitmap = IntPtr.Zero;
-                }
-                if (_dibBitmap != IntPtr.Zero)
-                {
-                    Native.DeleteObject(_dibBitmap);
-                    _dibBitmap = IntPtr.Zero;
-                }
                 Native.DeleteDC(_memDC);
                 _memDC = IntPtr.Zero;
             }
             _dibBits = IntPtr.Zero;
+            _cachedUnlockedPlate = null;
         }
 
         private void StdinReaderLoop()
         {
-            byte[] header = new byte[4];
-            while (!_exiting)
+            try
             {
-                if (!ReadExact(_hStdin, header, 4))
+                if (_hStdin == IntPtr.Zero || _hStdin == Native.INVALID_HANDLE_VALUE)
                 {
-                    break;
+                    return;
                 }
-                uint len = (uint)(header[0] | (header[1] << 8) | (header[2] << 16) | (header[3] << 24));
-                if (len == 0 || len > MAX_NATIVE_MSG_BYTES)
+                byte[] header = new byte[4];
+                while (!_exiting)
                 {
-                    break;
-                }
-                byte[] body = new byte[len];
-                if (!ReadExact(_hStdin, body, len))
-                {
-                    break;
-                }
-                string text = Encoding.UTF8.GetString(body);
-                Dictionary<string, object> parsed = FlatJson.ParseObject(text);
-                if (parsed.Count > 0)
-                {
-                    lock (_queueLock)
+                    if (!ReadExact(_hStdin, header, 4))
                     {
-                        _pendingMsgs.Enqueue(parsed);
+                        break;
                     }
-                    if (_hwnd != IntPtr.Zero)
+                    uint len = (uint)(header[0] | (header[1] << 8) | (header[2] << 16) | (header[3] << 24));
+                    if (len == 0 || len > MAX_NATIVE_MSG_BYTES)
                     {
-                        Native.PostMessage(_hwnd, Native.WM_APP_CMD, IntPtr.Zero, IntPtr.Zero);
+                        break;
+                    }
+                    byte[] body = new byte[len];
+                    if (!ReadExact(_hStdin, body, len))
+                    {
+                        break;
+                    }
+                    string text = Encoding.UTF8.GetString(body);
+                    Dictionary<string, object> parsed = FlatJson.ParseObject(text);
+                    if (parsed.Count > 0)
+                    {
+                        lock (_queueLock)
+                        {
+                            _pendingMsgs.Enqueue(parsed);
+                        }
+                        if (_hwnd != IntPtr.Zero)
+                        {
+                            Native.PostMessage(_hwnd, Native.WM_APP_CMD, IntPtr.Zero, IntPtr.Zero);
+                        }
                     }
                 }
             }
-
-            // Stdin EOF or broken pipe (Edge closed / port disconnected): exit cleanly with 0 orphans.
-            _exiting = true;
-            if (_hwnd != IntPtr.Zero)
+            catch
             {
-                Native.PostMessage(_hwnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                // Exit cleanly without WER dialog on unexpected pipe or decode failure.
+            }
+            finally
+            {
+                _exiting = true;
+                if (_hwnd != IntPtr.Zero)
+                {
+                    Native.PostMessage(_hwnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                }
             }
         }
 
@@ -825,7 +989,7 @@ namespace AmLyricsNativeOverlay
 
         private void SendJson(string json)
         {
-            if (_hStdout == IntPtr.Zero) return;
+            if (_hStdout == IntPtr.Zero || _hStdout == Native.INVALID_HANDLE_VALUE) return;
             byte[] payload = Encoding.UTF8.GetBytes(json);
             byte[] packet = new byte[4 + payload.Length];
             int len = payload.Length;
@@ -836,14 +1000,29 @@ namespace AmLyricsNativeOverlay
             Buffer.BlockCopy(payload, 0, packet, 4, payload.Length);
             lock (_stdoutLock)
             {
-                uint written;
-                Native.WriteFile(_hStdout, packet, (uint)packet.Length, out written, IntPtr.Zero);
+                int offset = 0;
+                while (offset < packet.Length)
+                {
+                    int remaining = packet.Length - offset;
+                    byte[] slice = offset == 0 ? packet : new byte[remaining];
+                    if (offset > 0)
+                    {
+                        Buffer.BlockCopy(packet, offset, slice, 0, remaining);
+                    }
+                    uint written;
+                    if (!Native.WriteFile(_hStdout, slice, (uint)remaining, out written, IntPtr.Zero) || written == 0)
+                    {
+                        break;
+                    }
+                    offset += (int)written;
+                }
             }
         }
 
         private void ProcessPendingMessages()
         {
             bool needRender = false;
+            bool needMove = false;
             bool needUnlockSync = false;
 
             while (true)
@@ -882,7 +1061,10 @@ namespace AmLyricsNativeOverlay
                     int rx, ry;
                     if (FlatJson.TryGetInt(msg, "x", out rx) && FlatJson.TryGetInt(msg, "y", out ry))
                     {
-                        ApplyValidatedPosition(rx, ry);
+                        if (ApplyValidatedPosition(rx, ry))
+                        {
+                            needMove = true;
+                        }
                         needRender = true;
                     }
                     continue;
@@ -903,7 +1085,10 @@ namespace AmLyricsNativeOverlay
                     if (!_state.HasInitPos && FlatJson.TryGetInt(msg, "x", out ix) && FlatJson.TryGetInt(msg, "y", out iy))
                     {
                         _state.HasInitPos = true;
-                        ApplyValidatedPosition(ix, iy);
+                        if (ApplyValidatedPosition(ix, iy))
+                        {
+                            needMove = true;
+                        }
                     }
                     needRender = true;
                 }
@@ -915,18 +1100,64 @@ namespace AmLyricsNativeOverlay
             }
             if (needRender)
             {
-                RenderAndPresent();
+                RenderAndPresent(needMove);
             }
         }
 
-        private void ApplyValidatedPosition(int x, int y)
+        private bool ApplyValidatedPosition(int x, int y)
         {
             var probe = new Native.POINT { X = x + _bufWidth / 2, Y = y + _bufHeight / 2 };
-            if (Native.MonitorFromPoint(probe, Native.MONITOR_DEFAULTTONULL) != IntPtr.Zero)
+            IntPtr mon = Native.MonitorFromPoint(probe, Native.MONITOR_DEFAULTTONULL);
+            if (mon == IntPtr.Zero)
             {
-                _winX = x;
-                _winY = y;
+                return false;
             }
+            Native.RECT monWork;
+            if (!TryGetMonitorWorkArea(mon, out monWork))
+            {
+                return false;
+            }
+            int targetDpi = ReadMonitorDpi(mon);
+            if (targetDpi != _dpi)
+            {
+                _dpi = targetDpi;
+                ClearFontCache();
+            }
+            EnsureSurfaceBuffers(monWork);
+            _winX = x;
+            _winY = y;
+            ClampPositionToWorkArea(monWork);
+            return true;
+        }
+
+        private void HandleDisplayChange()
+        {
+            IntPtr mon = Native.MonitorFromWindow(_hwnd, Native.MONITOR_DEFAULTTONULL);
+            Native.RECT workArea;
+            if (mon == IntPtr.Zero || !TryGetMonitorWorkArea(mon, out workArea))
+            {
+                workArea = GetPrimaryWorkArea();
+                int primaryDpi = ReadMonitorDpi(Native.MonitorFromPoint(new Native.POINT { X = workArea.Left + 1, Y = workArea.Top + 1 }, Native.MONITOR_DEFAULTTOPRIMARY));
+                if (primaryDpi != _dpi)
+                {
+                    _dpi = primaryDpi;
+                    ClearFontCache();
+                }
+                ComputeDefaultPosition(workArea);
+                EnsureSurfaceBuffers(workArea);
+                RenderAndPresent(true);
+                return;
+            }
+
+            int targetDpi = ReadMonitorDpi(mon);
+            if (targetDpi != _dpi)
+            {
+                _dpi = targetDpi;
+                ClearFontCache();
+            }
+            EnsureSurfaceBuffers(workArea);
+            ClampPositionToWorkArea(workArea);
+            RenderAndPresent(true);
         }
 
         private void ApplyClickThroughStyle()
@@ -942,11 +1173,16 @@ namespace AmLyricsNativeOverlay
                 ex |= Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE;
             }
             Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, ex);
-            Native.SetWindowPos(
-                _hwnd,
-                Native.HWND_TOPMOST,
-                0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_FRAMECHANGED);
+            uint swpFlags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_FRAMECHANGED;
+            if (!_state.Unlocked)
+            {
+                swpFlags |= Native.SWP_NOACTIVATE;
+            }
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, swpFlags);
+            if (_state.Unlocked)
+            {
+                Native.SetForegroundWindow(_hwnd);
+            }
         }
 
         private void SetUnlockedFromUi(bool unlocked)
@@ -954,87 +1190,135 @@ namespace AmLyricsNativeOverlay
             if (_state.Unlocked == unlocked) return;
             _state.Unlocked = unlocked;
             ApplyClickThroughStyle();
-            RenderAndPresent();
+            RenderAndPresent(false);
             SendJson(unlocked ? "{\"type\":\"unlocked\",\"unlocked\":true}" : "{\"type\":\"unlocked\",\"unlocked\":false}");
         }
 
         private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
         {
-            switch (msg)
+            try
             {
-                case Native.WM_APP_CMD:
-                    ProcessPendingMessages();
-                    return IntPtr.Zero;
+                switch (msg)
+                {
+                    case Native.WM_APP_CMD:
+                        ProcessPendingMessages();
+                        return IntPtr.Zero;
 
-                case Native.WM_DPICHANGED:
-                    int newDpi = (int)(wParam.ToInt64() & 0xFFFF);
-                    if (newDpi >= 72 && newDpi <= 480 && newDpi != _dpi)
-                    {
-                        _dpi = newDpi;
-                        Native.RECT suggested = (Native.RECT)Marshal.PtrToStructure(lParam, typeof(Native.RECT));
-                        _winX = suggested.Left;
-                        _winY = suggested.Top;
-                        EnsureSurfaceBuffers();
-                        RenderAndPresent();
-                    }
-                    return IntPtr.Zero;
+                    case Native.WM_DPICHANGED:
+                        int newDpi = (int)(wParam.ToInt64() & 0xFFFF);
+                        if (newDpi >= 72 && newDpi <= 480 && newDpi != _dpi)
+                        {
+                            _dpi = newDpi;
+                            ClearFontCache();
+                            Native.RECT suggested = (Native.RECT)Marshal.PtrToStructure(lParam, typeof(Native.RECT));
+                            _winX = suggested.Left;
+                            _winY = suggested.Top;
+                            Native.RECT monWork = GetCurrentMonitorWorkArea();
+                            EnsureSurfaceBuffers(monWork);
+                            if (!_isDragging)
+                            {
+                                ClampPositionToWorkArea(monWork);
+                            }
+                            RenderAndPresent(!_isDragging);
+                        }
+                        return IntPtr.Zero;
 
-                case Native.WM_LBUTTONDOWN:
-                    if (_state.Unlocked)
-                    {
-                        int lx = (short)(lParam.ToInt64() & 0xFFFF);
-                        int ly = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
-                        if (_lockBtnRect.Contains(lx, ly))
+                    case Native.WM_DISPLAYCHANGE:
+                        if (!_isDragging)
+                        {
+                            HandleDisplayChange();
+                        }
+                        return IntPtr.Zero;
+
+                    case Native.WM_ENTERSIZEMOVE:
+                        _isDragging = true;
+                        return IntPtr.Zero;
+
+                    case Native.WM_MOVE:
+                        Native.RECT moveRc;
+                        if (Native.GetWindowRect(hWnd, out moveRc))
+                        {
+                            _winX = moveRc.Left;
+                            _winY = moveRc.Top;
+                        }
+                        return IntPtr.Zero;
+
+                    case Native.WM_EXITSIZEMOVE:
+                        _isDragging = false;
+                        Native.RECT rc;
+                        if (Native.GetWindowRect(hWnd, out rc))
+                        {
+                            _winX = rc.Left;
+                            _winY = rc.Top;
+                            Native.RECT monWork = GetCurrentMonitorWorkArea();
+                            int prevX = _winX;
+                            int prevY = _winY;
+                            ClampPositionToWorkArea(monWork);
+                            if (_winX != prevX || _winY != prevY)
+                            {
+                                RenderAndPresent(true);
+                            }
+                            SendJson(
+                                "{\"type\":\"moved\",\"x\":" +
+                                _winX.ToString(CultureInfo.InvariantCulture) +
+                                ",\"y\":" +
+                                _winY.ToString(CultureInfo.InvariantCulture) +
+                                "}"
+                            );
+                        }
+                        return IntPtr.Zero;
+
+                    case Native.WM_LBUTTONDOWN:
+                        if (_state.Unlocked)
+                        {
+                            int lx = (short)(lParam.ToInt64() & 0xFFFF);
+                            int ly = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
+                            if (_lockBtnRect.Contains(lx, ly))
+                            {
+                                SetUnlockedFromUi(false);
+                                return IntPtr.Zero;
+                            }
+                            if (_closeBtnRect.Contains(lx, ly))
+                            {
+                                SendJson("{\"type\":\"closed\"}");
+                                Native.PostMessage(hWnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                                return IntPtr.Zero;
+                            }
+                            Native.ReleaseCapture();
+                            Native.SendMessage(hWnd, Native.WM_NCLBUTTONDOWN, new IntPtr(Native.HTCAPTION), IntPtr.Zero);
+                            return IntPtr.Zero;
+                        }
+                        break;
+
+                    case Native.WM_RBUTTONUP:
+                        if (_state.Unlocked)
                         {
                             SetUnlockedFromUi(false);
                             return IntPtr.Zero;
                         }
-                        if (_closeBtnRect.Contains(lx, ly))
+                        break;
+
+                    case Native.WM_KEYDOWN:
+                        if (_state.Unlocked && wParam.ToInt32() == Native.VK_ESCAPE)
                         {
-                            SendJson("{\"type\":\"closed\"}");
-                            Native.PostMessage(hWnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                            SetUnlockedFromUi(false);
                             return IntPtr.Zero;
                         }
-                        Native.ReleaseCapture();
-                        Native.SendMessage(hWnd, Native.WM_NCLBUTTONDOWN, new IntPtr(Native.HTCAPTION), IntPtr.Zero);
+                        break;
+
+                    case Native.WM_CLOSE:
+                        _exiting = true;
+                        Native.DestroyWindow(hWnd);
                         return IntPtr.Zero;
-                    }
-                    break;
 
-                case Native.WM_RBUTTONUP:
-                    if (_state.Unlocked)
-                    {
-                        SetUnlockedFromUi(false);
+                    case Native.WM_DESTROY:
+                        Native.PostQuitMessage(0);
                         return IntPtr.Zero;
-                    }
-                    break;
-
-                case Native.WM_KEYDOWN:
-                    if (_state.Unlocked && wParam.ToInt32() == Native.VK_ESCAPE)
-                    {
-                        SetUnlockedFromUi(false);
-                        return IntPtr.Zero;
-                    }
-                    break;
-
-                case Native.WM_EXITSIZEMOVE:
-                    Native.RECT rc;
-                    if (Native.GetWindowRect(hWnd, out rc))
-                    {
-                        _winX = rc.Left;
-                        _winY = rc.Top;
-                        SendJson("{\"type\":\"moved\",\"x\":" + _winX + ",\"y\":" + _winY + "}");
-                    }
-                    return IntPtr.Zero;
-
-                case Native.WM_CLOSE:
-                    _exiting = true;
-                    Native.DestroyWindow(hWnd);
-                    return IntPtr.Zero;
-
-                case Native.WM_DESTROY:
-                    Native.PostQuitMessage(0);
-                    return IntPtr.Zero;
+                }
+            }
+            catch
+            {
+                // Guard message loop against transient desktop/GDI exceptions.
             }
 
             return Native.DefWindowProc(hWnd, msg, wParam, lParam);
@@ -1047,16 +1331,37 @@ namespace AmLyricsNativeOverlay
             return "Microsoft YaHei";
         }
 
-        private static void DrawCenteredVisualLine(
+        private Font PickFittingFont(Graphics g, string text, string family, float basePx, float minPx, FontStyle style, float maxWidth)
+        {
+            Font baseFont = GetCachedFont(family, basePx, style);
+            if (string.IsNullOrEmpty(text) || maxWidth <= 20.0f)
+            {
+                return baseFont;
+            }
+            float measuredW = g.MeasureString(text, baseFont, int.MaxValue, _measureFmt).Width;
+            if (measuredW <= maxWidth)
+            {
+                return baseFont;
+            }
+            float ratio = maxWidth / Math.Max(1.0f, measuredW);
+            float shrunkPx = (float)Math.Floor(basePx * ratio);
+            if (shrunkPx < minPx) shrunkPx = minPx;
+            if (shrunkPx >= basePx - 0.5f)
+            {
+                return baseFont;
+            }
+            return GetCachedFont(family, shrunkPx, style);
+        }
+
+        private void DrawCenteredVisualLine(
             Graphics g,
             string text,
             Font font,
-            float fontPx,
             float padX,
             float contentW,
-            float targetCenterY,
-            StringFormat fmt)
+            float targetCenterY)
         {
+            float fontPx = font.Size;
             FontFamily fam = font.FontFamily;
             FontStyle st = font.Style;
             float em = Math.Max(1.0f, fam.GetEmHeight(st));
@@ -1065,91 +1370,83 @@ namespace AmLyricsNativeOverlay
             float visualCenterFromTop = fontPx * ((ascent - em * 0.38f) / em);
             float drawTop = targetCenterY - visualCenterFromTop;
             float safeBoxH = Math.Max(font.GetHeight(g) * 1.5f, fontPx * 2.4f);
-            g.DrawString(text, font, Brushes.White, new RectangleF(padX, drawTop, contentW, safeBoxH), fmt);
+            g.DrawString(text, font, Brushes.White, new RectangleF(padX, drawTop, contentW, safeBoxH), _centerFmt);
         }
 
-        private unsafe void RenderAndPresent()
+        private unsafe void RenderAndPresent(bool updatePosition)
         {
             if (_hwnd == IntPtr.Zero || _dibBits == IntPtr.Zero || _maskBitmap == null) return;
 
-            int w = _bufWidth;
-            int h = _bufHeight;
-            float scale = _dpi / 96.0f;
-
-            string line1;
-            string line2 = "";
-            bool isStatus = false;
-
-            if (_state.Mode == "ready")
+            try
             {
-                line1 = string.IsNullOrEmpty(_state.Orig) ? "· · ·" : _state.Orig;
-                if (_state.ShowTrans && !string.IsNullOrEmpty(_state.Trans))
+                int w = _bufWidth;
+                int h = _bufHeight;
+                float scale = _dpi / 96.0f;
+
+                string line1;
+                string line2 = "";
+                bool isStatus = false;
+
+                if (_state.Mode == "ready")
                 {
-                    line2 = _state.Trans;
+                    line1 = string.IsNullOrEmpty(_state.Orig) ? "· · ·" : _state.Orig;
+                    if (_state.ShowTrans && !string.IsNullOrEmpty(_state.Trans))
+                    {
+                        line2 = _state.Trans;
+                    }
                 }
-            }
-            else
-            {
-                line1 = _state.Status;
-                isStatus = true;
-            }
-
-            int splitY = h;
-            bool hasWarn = !string.IsNullOrEmpty(_state.Warn) && !_state.Unlocked;
-            int warnStartX = w;
-            int warnEndY = 0;
-
-            // Step 1: 1-pass GDI+ DrawString with hinted grayscale anti-aliasing (sharp CJK stems, zero ClearType fringes).
-            using (Graphics g = Graphics.FromImage(_maskBitmap))
-            {
-                g.Clear(Color.FromArgb(0, 0, 0, 0));
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                g.SmoothingMode = SmoothingMode.HighQuality;
-
-                using (var fmt = new StringFormat(StringFormat.GenericTypographic))
+                else
                 {
-                    fmt.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
-                    fmt.Alignment = StringAlignment.Center;
-                    fmt.LineAlignment = StringAlignment.Near;
-                    fmt.Trimming = StringTrimming.EllipsisCharacter;
+                    line1 = _state.Status;
+                    isStatus = true;
+                }
+
+                int splitY = h;
+                bool hasWarn = !string.IsNullOrEmpty(_state.Warn) && !_state.Unlocked;
+                int warnStartX = w;
+                int warnEndY = 0;
+
+                // Step 1: 1-pass GDI+ DrawString with hinted grayscale anti-aliasing (sharp CJK stems, zero ClearType fringes).
+                using (Graphics g = Graphics.FromImage(_maskBitmap))
+                {
+                    g.Clear(Color.FromArgb(0, 0, 0, 0));
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    g.SmoothingMode = SmoothingMode.HighQuality;
 
                     int padX = ScalePx(28);
                     int contentW = Math.Max(60, w - padX * 2);
 
                     if (!string.IsNullOrEmpty(line1))
                     {
-                        float origPx = (isStatus ? 18.0f : 27.0f) * scale;
+                        float baseOrigPx = (isStatus ? 18.0f : 27.0f) * scale;
+                        float minOrigPx = (isStatus ? 14.0f : 19.5f) * scale;
                         FontStyle origStyle = isStatus ? FontStyle.Regular : FontStyle.Bold;
                         string family = isStatus ? "Microsoft YaHei" : SelectOrigFontFamily(_state.Lang);
+                        Font f1 = PickFittingFont(g, line1, family, baseOrigPx, minOrigPx, origStyle, contentW);
 
                         if (!string.IsNullOrEmpty(line2))
                         {
-                            float transPx = 19.5f * scale;
-                            float centerSpacing = origPx * 0.56f + transPx * 0.54f + ScalePx(9);
-                            float extraTop = _state.Unlocked ? ScalePx(14) : (hasWarn ? ScalePx(6) : 0);
-                            float midY = (h + extraTop) * 0.5f;
-                            float line1CenterY = midY - centerSpacing * 0.45f;
+                            float baseTransPx = 19.5f * scale;
+                            float minTransPx = 15.0f * scale;
+                            Font f2 = PickFittingFont(g, line2, "Microsoft YaHei", baseTransPx, minTransPx, FontStyle.Regular, contentW);
+
+                            float centerSpacing = f1.Size * 0.56f + f2.Size * 0.54f + ScalePx(9);
+                            // Keep lyrics centered cleanly between top grab bar and bottom-right hint when unlocked.
+                            float midY = _state.Unlocked
+                                ? h * 0.5f + ScalePx(2)
+                                : (h + (hasWarn ? ScalePx(6) : 0)) * 0.5f;
+                            float line1CenterY = midY - centerSpacing * 0.46f;
                             float line2CenterY = line1CenterY + centerSpacing;
                             splitY = (int)Math.Round((line1CenterY + line2CenterY) * 0.5f);
 
-                            using (var f1 = new Font(family, origPx, origStyle, GraphicsUnit.Pixel))
-                            {
-                                DrawCenteredVisualLine(g, line1, f1, origPx, padX, contentW, line1CenterY, fmt);
-                            }
-                            using (var f2 = new Font("Microsoft YaHei", transPx, FontStyle.Regular, GraphicsUnit.Pixel))
-                            {
-                                DrawCenteredVisualLine(g, line2, f2, transPx, padX, contentW, line2CenterY, fmt);
-                            }
+                            DrawCenteredVisualLine(g, line1, f1, padX, contentW, line1CenterY);
+                            DrawCenteredVisualLine(g, line2, f2, padX, contentW, line2CenterY);
                         }
                         else
                         {
                             splitY = h;
-                            float extraTop = _state.Unlocked ? ScalePx(12) : 0;
-                            float centerY = (h + extraTop) * 0.5f;
-                            using (var f1 = new Font(family, origPx, origStyle, GraphicsUnit.Pixel))
-                            {
-                                DrawCenteredVisualLine(g, line1, f1, origPx, padX, contentW, centerY, fmt);
-                            }
+                            float centerY = _state.Unlocked ? h * 0.5f + ScalePx(3) : h * 0.5f;
+                            DrawCenteredVisualLine(g, line1, f1, padX, contentW, centerY);
                         }
                     }
 
@@ -1158,192 +1455,207 @@ namespace AmLyricsNativeOverlay
                         float warnPx = 11.5f * scale;
                         warnEndY = ScalePx(20);
                         warnStartX = w - ScalePx(180);
-                        using (var fw = new Font("Microsoft YaHei", warnPx, FontStyle.Regular, GraphicsUnit.Pixel))
-                        using (var wf = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.NoClip))
+                        Font fw = GetCachedFont("Microsoft YaHei", warnPx, FontStyle.Regular);
+                        g.DrawString(_state.Warn, fw, Brushes.White, new RectangleF(warnStartX, ScalePx(3), w - warnStartX - ScalePx(12), warnEndY), _warnFmt);
+                    }
+                }
+
+                // Step 2: Extract alpha mask + bounding box, then compute two-layer soft cinema-subtitle shadows.
+                int minY = h, maxY = -1;
+                int minX = w, maxX = -1;
+
+                BitmapData bd = _maskBitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    byte* srcBase = (byte*)bd.Scan0;
+                    int stride = bd.Stride;
+                    for (int y = 0; y < h; y++)
+                    {
+                        byte* row = srcBase + y * stride;
+                        int dstRow = y * w;
+                        bool any = false;
+                        for (int x = 0; x < w; x++)
                         {
-                            wf.Alignment = StringAlignment.Far;
-                            wf.LineAlignment = StringAlignment.Near;
-                            g.DrawString(_state.Warn, fw, Brushes.White, new RectangleF(warnStartX, ScalePx(3), w - warnStartX - ScalePx(12), warnEndY), wf);
+                            byte a = row[x * 4 + 3];
+                            _alphaBuf[dstRow + x] = a;
+                            if (a > 0)
+                            {
+                                any = true;
+                                if (x < minX) minX = x;
+                                if (x > maxX) maxX = x;
+                            }
+                        }
+                        if (any)
+                        {
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
                         }
                     }
                 }
-            }
-
-            // Step 2: Extract alpha mask + bounding box, then compute two-layer soft cinema-subtitle shadows.
-            int minY = h, maxY = -1;
-            int minX = w, maxX = -1;
-
-            BitmapData bd = _maskBitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            try
-            {
-                byte* srcBase = (byte*)bd.Scan0;
-                int stride = bd.Stride;
-                for (int y = 0; y < h; y++)
+                finally
                 {
-                    byte* row = srcBase + y * stride;
-                    int dstRow = y * w;
-                    bool any = false;
-                    for (int x = 0; x < w; x++)
+                    _maskBitmap.UnlockBits(bd);
+                }
+
+                // Initialize DIB surface: either cached unlocked glass plate or fully transparent zero buffer.
+                int totalBytes = w * h * 4;
+                byte* dstBase = (byte*)_dibBits;
+                if (_state.Unlocked)
+                {
+                    EnsureUnlockedPlate(w, h, scale);
+                    Marshal.Copy(_cachedUnlockedPlate, 0, _dibBits, totalBytes);
+                }
+                else
+                {
+                    for (int k = 0; k < totalBytes; k += 4)
                     {
-                        byte a = row[x * 4 + 3];
-                        _alphaBuf[dstRow + x] = a;
-                        if (a > 0)
-                        {
-                            any = true;
-                            if (x < minX) minX = x;
-                            if (x > maxX) maxX = x;
-                        }
-                    }
-                    if (any)
-                    {
-                        if (y < minY) minY = y;
-                        if (y > maxY) maxY = y;
+                        *(uint*)(dstBase + k) = 0;
                     }
                 }
-            }
-            finally
-            {
-                _maskBitmap.UnlockBits(bd);
-            }
 
-            // Zero DIB pixels fast.
-            int totalBytes = w * h * 4;
-            byte* dstBase = (byte*)_dibBits;
-            for (int k = 0; k < totalBytes; k += 4)
-            {
-                *(uint*)(dstBase + k) = 0;
-            }
-
-            // If unlocked (drag mode), paint a subtle translucent handle frame + lock/close buttons first.
-            if (_state.Unlocked)
-            {
-                DrawUnlockedFrame(dstBase, w, h, scale);
-            }
-
-            if (maxY >= minY)
-            {
-                int contactR = Math.Max(1, (int)Math.Round(1.2f * scale));
-                int ambientR = Math.Max(2, (int)Math.Round(3.8f * scale));
-                int contactOffY = 0;
-                int ambientOffY = Math.Max(1, (int)Math.Round(2.0f * scale));
-                int pad = contactR * 2 + ambientR * 2 + ambientOffY + 2;
-
-                int y0 = Math.Max(0, minY - pad);
-                int y1 = Math.Min(h - 1, maxY + pad);
-                int x0 = Math.Max(0, minX - pad);
-                int x1 = Math.Min(w - 1, maxX + pad);
-
-                // Tight soft contact shadow (2-pass separable box blur ≈ smooth Gaussian edge for white-bg contrast).
-                BoxBlurRegion(_alphaBuf, _contactTmpBuf, _contactBuf, w, x0, x1, y0, y1, contactR);
-                BoxBlurRegion(_contactBuf, _contactTmpBuf, _contactBuf, w, x0, x1, y0, y1, contactR);
-
-                // Wide soft ambient drop shadow (subtle floating elevation, zero chunky sticker border).
-                BoxBlurRegion(_contactBuf, _ambientTmpBuf, _ambientBuf, w, x0, x1, y0, y1, ambientR);
-                BoxBlurRegion(_ambientBuf, _ambientTmpBuf, _ambientBuf, w, x0, x1, y0, y1, ambientR);
-
-                // Porter-Duff source-over composite in premultiplied BGRA:
-                // base -> wide ambient shadow -> tight soft contact shadow -> luminous bright text.
-                float fgDim = _state.Paused && !isStatus ? 0.70f : 1.0f;
-
-                for (int y = y0; y <= y1; y++)
+                if (maxY >= minY)
                 {
-                    int rowOff = y * w;
-                    bool isTransBand = !isStatus && !string.IsNullOrEmpty(line2) && y >= splitY;
-                    byte fgR = isTransBand ? (byte)238 : (byte)255;
-                    byte fgG = isTransBand ? (byte)242 : (byte)255;
-                    byte fgB = isTransBand ? (byte)248 : (byte)255;
-                    float fgBaseOpacity = isTransBand ? 0.94f : 1.0f;
-                    if (isStatus)
+                    int contactR = Math.Max(1, (int)Math.Round(1.2f * scale));
+                    int ambientR = Math.Max(2, (int)Math.Round(3.8f * scale));
+                    int ambientOffY = Math.Max(1, (int)Math.Round(2.0f * scale));
+                    int pad = contactR * 2 + ambientR * 2 + ambientOffY + 2;
+
+                    int y0 = Math.Max(0, minY - pad);
+                    int y1 = Math.Min(h - 1, maxY + pad);
+                    int x0 = Math.Max(0, minX - pad);
+                    int x1 = Math.Min(w - 1, maxX + pad);
+
+                    // Tight soft contact shadow (2-pass separable box blur ≈ smooth Gaussian edge for white-bg contrast).
+                    BoxBlurRegion(_alphaBuf, _contactTmpBuf, _contactBuf, w, x0, x1, y0, y1, contactR);
+                    BoxBlurRegion(_contactBuf, _contactTmpBuf, _contactBuf, w, x0, x1, y0, y1, contactR);
+
+                    // Wide soft ambient drop shadow (subtle floating elevation, zero chunky sticker border).
+                    BoxBlurRegion(_contactBuf, _ambientTmpBuf, _ambientBuf, w, x0, x1, y0, y1, ambientR);
+                    BoxBlurRegion(_ambientBuf, _ambientTmpBuf, _ambientBuf, w, x0, x1, y0, y1, ambientR);
+
+                    // Porter-Duff source-over composite in premultiplied BGRA.
+                    float fgDim = _state.Paused && !isStatus ? 0.70f : 1.0f;
+
+                    for (int y = y0; y <= y1; y++)
                     {
-                        fgR = 242; fgG = 244; fgB = 248; fgBaseOpacity = 0.95f;
-                    }
-
-                    int ctSrcY = y - contactOffY;
-                    int amSrcY = y - ambientOffY;
-                    for (int x = x0; x <= x1; x++)
-                    {
-                        byte amRaw = (amSrcY >= y0 && amSrcY <= y1) ? _ambientBuf[amSrcY * w + x] : (byte)0;
-                        byte ctRaw = (ctSrcY >= y0 && ctSrcY <= y1) ? _contactBuf[ctSrcY * w + x] : (byte)0;
-                        byte faRaw = _alphaBuf[rowOff + x];
-                        if (amRaw == 0 && ctRaw == 0 && faRaw == 0) continue;
-
-                        int idx = (rowOff + x) * 4;
-                        float dstB = dstBase[idx];
-                        float dstG = dstBase[idx + 1];
-                        float dstR = dstBase[idx + 2];
-                        float dstA = dstBase[idx + 3] / 255.0f;
-
-                        // Layer 1: Wide soft ambient drop shadow
-                        if (amRaw > 0)
+                        int rowOff = y * w;
+                        bool isTransBand = !isStatus && !string.IsNullOrEmpty(line2) && y >= splitY;
+                        byte fgR = isTransBand ? (byte)238 : (byte)255;
+                        byte fgG = isTransBand ? (byte)242 : (byte)255;
+                        byte fgB = isTransBand ? (byte)248 : (byte)255;
+                        float fgBaseOpacity = isTransBand ? 0.94f : 1.0f;
+                        if (isStatus)
                         {
-                            float a = Math.Min(1.0f, (amRaw / 255.0f) * 1.45f) * 0.48f * fgDim;
-                            float inv = 1.0f - a;
-                            dstB *= inv;
-                            dstG *= inv;
-                            dstR *= inv;
-                            dstA = a + dstA * inv;
+                            fgR = 242; fgG = 244; fgB = 248; fgBaseOpacity = 0.95f;
                         }
 
-                        // Layer 2: Tight centered soft contact halo (keeps white glyphs crisp on pure #FFFFFF)
-                        if (ctRaw > 0)
+                        int amSrcY = y - ambientOffY;
+                        for (int x = x0; x <= x1; x++)
                         {
-                            float a = Math.Min(1.0f, (ctRaw / 255.0f) * 1.85f) * 0.72f * fgDim;
-                            float inv = 1.0f - a;
-                            dstB = 10.0f * a + dstB * inv;
-                            dstG = 10.0f * a + dstG * inv;
-                            dstR = 10.0f * a + dstR * inv;
-                            dstA = a + dstA * inv;
-                        }
+                            byte amRaw = (amSrcY >= y0 && amSrcY <= y1) ? _ambientBuf[amSrcY * w + x] : (byte)0;
+                            byte ctRaw = _contactBuf[rowOff + x];
+                            byte faRaw = _alphaBuf[rowOff + x];
+                            if (amRaw == 0 && ctRaw == 0 && faRaw == 0) continue;
 
-                        // Layer 3: Crisp luminous glyph foreground (gamma-lifted so thin CJK stems stay pure bright)
-                        if (faRaw > 0)
-                        {
-                            bool isWarnPx = hasWarn && y < warnEndY && x >= warnStartX;
-                            byte pxR = isWarnPx ? (byte)253 : fgR;
-                            byte pxG = isWarnPx ? (byte)230 : fgG;
-                            byte pxB = isWarnPx ? (byte)138 : fgB;
-                            float a = (_gammaLut[faRaw] / 255.0f) * fgBaseOpacity * fgDim;
-                            float inv = 1.0f - a;
-                            dstB = pxB * a + dstB * inv;
-                            dstG = pxG * a + dstG * inv;
-                            dstR = pxR * a + dstR * inv;
-                            dstA = a + dstA * inv;
-                        }
+                            int idx = (rowOff + x) * 4;
+                            float dstB = dstBase[idx];
+                            float dstG = dstBase[idx + 1];
+                            float dstR = dstBase[idx + 2];
+                            float dstA = dstBase[idx + 3] / 255.0f;
 
-                        byte outA = (byte)Clamp((int)Math.Round(dstA * 255.0f), 0, 255);
-                        dstBase[idx] = (byte)Clamp((int)Math.Round(dstB), 0, outA);
-                        dstBase[idx + 1] = (byte)Clamp((int)Math.Round(dstG), 0, outA);
-                        dstBase[idx + 2] = (byte)Clamp((int)Math.Round(dstR), 0, outA);
-                        dstBase[idx + 3] = outA;
+                            if (amRaw > 0)
+                            {
+                                float a = Math.Min(1.0f, (amRaw / 255.0f) * 1.45f) * 0.48f * fgDim;
+                                float inv = 1.0f - a;
+                                dstB *= inv;
+                                dstG *= inv;
+                                dstR *= inv;
+                                dstA = a + dstA * inv;
+                            }
+
+                            if (ctRaw > 0)
+                            {
+                                float a = Math.Min(1.0f, (ctRaw / 255.0f) * 1.85f) * 0.72f * fgDim;
+                                float inv = 1.0f - a;
+                                dstB = 10.0f * a + dstB * inv;
+                                dstG = 10.0f * a + dstG * inv;
+                                dstR = 10.0f * a + dstR * inv;
+                                dstA = a + dstA * inv;
+                            }
+
+                            if (faRaw > 0)
+                            {
+                                bool isWarnPx = hasWarn && y < warnEndY && x >= warnStartX;
+                                byte pxR = isWarnPx ? (byte)253 : fgR;
+                                byte pxG = isWarnPx ? (byte)230 : fgG;
+                                byte pxB = isWarnPx ? (byte)138 : fgB;
+                                float a = (_gammaLut[faRaw] / 255.0f) * fgBaseOpacity * fgDim;
+                                float inv = 1.0f - a;
+                                dstB = pxB * a + dstB * inv;
+                                dstG = pxG * a + dstG * inv;
+                                dstR = pxR * a + dstR * inv;
+                                dstA = a + dstA * inv;
+                            }
+
+                            byte outA = (byte)Clamp((int)Math.Round(dstA * 255.0f), 0, 255);
+                            dstBase[idx] = (byte)Clamp((int)Math.Round(dstB), 0, outA);
+                            dstBase[idx + 1] = (byte)Clamp((int)Math.Round(dstG), 0, outA);
+                            dstBase[idx + 2] = (byte)Clamp((int)Math.Round(dstR), 0, outA);
+                            dstBase[idx + 3] = outA;
+                        }
                     }
                 }
-            }
 
-            IntPtr screenDC = Native.GetDC(IntPtr.Zero);
-            try
-            {
-                var ptDst = new Native.POINT { X = _winX, Y = _winY };
-                var size = new Native.SIZE { Width = w, Height = h };
-                var ptSrc = new Native.POINT { X = 0, Y = 0 };
-                var blend = new Native.BLENDFUNCTION
+                IntPtr screenDC = Native.GetDC(IntPtr.Zero);
+                try
                 {
-                    BlendOp = Native.AC_SRC_OVER,
-                    BlendFlags = 0,
-                    SourceConstantAlpha = 255,
-                    AlphaFormat = Native.AC_SRC_ALPHA
-                };
-                Native.UpdateLayeredWindow(_hwnd, screenDC, ref ptDst, ref size, _memDC, ref ptSrc, 0, ref blend, Native.ULW_ALPHA);
-                Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                    var size = new Native.SIZE { Width = w, Height = h };
+                    var ptSrc = new Native.POINT { X = 0, Y = 0 };
+                    var blend = new Native.BLENDFUNCTION
+                    {
+                        BlendOp = Native.AC_SRC_OVER,
+                        BlendFlags = 0,
+                        SourceConstantAlpha = 255,
+                        AlphaFormat = Native.AC_SRC_ALPHA
+                    };
+                    if (updatePosition && !_isDragging)
+                    {
+                        var ptDst = new Native.POINT { X = _winX, Y = _winY };
+                        Native.UpdateLayeredWindow(_hwnd, screenDC, ref ptDst, ref size, _memDC, ref ptSrc, 0, ref blend, Native.ULW_ALPHA);
+                    }
+                    else
+                    {
+                        // Pass IntPtr.Zero for pptDst so pixel updates during active dragging never snap the window back.
+                        Native.UpdateLayeredWindow(_hwnd, screenDC, IntPtr.Zero, ref size, _memDC, ref ptSrc, 0, ref blend, Native.ULW_ALPHA);
+                    }
+                    if (!_isDragging)
+                    {
+                        Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                    }
+                }
+                finally
+                {
+                    Native.ReleaseDC(IntPtr.Zero, screenDC);
+                }
             }
-            finally
+            catch
             {
-                Native.ReleaseDC(IntPtr.Zero, screenDC);
+                // Guard against transient GDI/desktop switch exceptions without crashing the host.
             }
         }
 
-        private unsafe void DrawUnlockedFrame(byte* dstBase, int w, int h, float scale)
+        private unsafe void EnsureUnlockedPlate(int w, int h, float scale)
         {
-            // Minimal dark glass container matching Apple Music's floating bar aesthetic.
+            if (_cachedUnlockedPlate != null && _cachedPlateDpi == _dpi && _cachedPlateW == w && _cachedPlateH == h)
+            {
+                return;
+            }
+
+            _cachedUnlockedPlate = new byte[w * h * 4];
+            _cachedPlateDpi = _dpi;
+            _cachedPlateW = w;
+            _cachedPlateH = h;
+
             using (var plate = new Bitmap(w, h, PixelFormat.Format32bppPArgb))
             using (Graphics g = Graphics.FromImage(plate))
             {
@@ -1361,10 +1673,10 @@ namespace AmLyricsNativeOverlay
                     g.DrawPath(pen, path);
                 }
 
-                // Centered minimalist drag handle pill (macOS/iPadOS style).
+                // Centered minimalist drag handle pill.
                 int gripW = ScalePx(36);
                 int gripH = Math.Max(3, ScalePx(3));
-                var gripRect = new Rectangle((w - gripW) / 2, ScalePx(9), gripW, gripH);
+                var gripRect = new Rectangle((w - gripW) / 2, ScalePx(8), gripW, gripH);
                 using (GraphicsPath gp = CreateRoundRect(gripRect, Math.Max(1, gripH / 2)))
                 using (var gripBrush = new SolidBrush(Color.FromArgb(78, 255, 255, 255)))
                 {
@@ -1375,20 +1687,22 @@ namespace AmLyricsNativeOverlay
                 int btnH = ScalePx(22);
                 int closeW = ScalePx(24);
                 int lockW = ScalePx(44);
-                int topY = ScalePx(8);
+                int topY = ScalePx(7);
                 int gap = ScalePx(6);
 
                 _closeBtnRect = new Rectangle(w - ScalePx(12) - closeW, topY, closeW, btnH);
                 _lockBtnRect = new Rectangle(_closeBtnRect.Left - gap - lockW, topY, lockW, btnH);
 
+                Font btnFont = GetCachedFont("Microsoft YaHei", 11.5f * scale, FontStyle.Regular);
+                Font hintFont = GetCachedFont("Microsoft YaHei", 10.5f * scale, FontStyle.Regular);
+
                 using (var lockFill = new SolidBrush(Color.FromArgb(44, 52, 170, 220)))
                 using (var lockText = new SolidBrush(Color.FromArgb(230, 134, 218, 248)))
                 using (var closeFill = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
                 using (var closePen = new Pen(Color.FromArgb(196, 228, 228, 232), Math.Max(1.1f, 1.35f * scale)))
-                using (var font = new Font("Microsoft YaHei", 11.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var hintFont = new Font("Microsoft YaHei", 10.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var hintBrush = new SolidBrush(Color.FromArgb(92, 255, 255, 255)))
                 using (var fmt = new StringFormat(StringFormat.GenericTypographic))
+                using (var rightFmt = new StringFormat(StringFormat.GenericTypographic))
                 {
                     fmt.Alignment = StringAlignment.Center;
                     fmt.LineAlignment = StringAlignment.Center;
@@ -1398,13 +1712,12 @@ namespace AmLyricsNativeOverlay
                     {
                         g.FillPath(lockFill, lp);
                     }
-                    g.DrawString("锁定", font, lockText, _lockBtnRect, fmt);
+                    g.DrawString("锁定", btnFont, lockText, _lockBtnRect, fmt);
 
                     using (GraphicsPath cp = CreateRoundRect(_closeBtnRect, ScalePx(6)))
                     {
                         g.FillPath(closeFill, cp);
                     }
-                    // Crisp vector cross centered inside close chip.
                     closePen.StartCap = LineCap.Round;
                     closePen.EndCap = LineCap.Round;
                     float cx = _closeBtnRect.X + _closeBtnRect.Width * 0.5f;
@@ -1413,29 +1726,19 @@ namespace AmLyricsNativeOverlay
                     g.DrawLine(closePen, cx - half, cy - half, cx + half, cy + half);
                     g.DrawLine(closePen, cx + half, cy - half, cx - half, cy + half);
 
-                    using (var rightFmt = new StringFormat(StringFormat.GenericTypographic))
-                    {
-                        rightFmt.Alignment = StringAlignment.Far;
-                        rightFmt.LineAlignment = StringAlignment.Far;
-                        rightFmt.FormatFlags |= StringFormatFlags.NoClip;
-                        g.DrawString("右键或 Esc 锁回穿透", hintFont, hintBrush,
-                            new RectangleF(ScalePx(14), h - ScalePx(22), w - ScalePx(26), ScalePx(14)), rightFmt);
-                    }
+                    rightFmt.Alignment = StringAlignment.Far;
+                    rightFmt.LineAlignment = StringAlignment.Far;
+                    rightFmt.FormatFlags |= StringFormatFlags.NoClip;
+                    g.DrawString("右键或 Esc 锁回穿透", hintFont, hintBrush,
+                        new RectangleF(ScalePx(14), h - ScalePx(19), w - ScalePx(26), ScalePx(14)), rightFmt);
                 }
 
                 BitmapData pd = plate.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
                 try
                 {
-                    byte* src = (byte*)pd.Scan0;
-                    int stride = pd.Stride;
                     for (int y = 0; y < h; y++)
                     {
-                        uint* sRow = (uint*)(src + y * stride);
-                        uint* dRow = (uint*)(dstBase + y * w * 4);
-                        for (int x = 0; x < w; x++)
-                        {
-                            dRow[x] = sRow[x];
-                        }
+                        Marshal.Copy(new IntPtr(pd.Scan0.ToInt64() + (long)y * pd.Stride), _cachedUnlockedPlate, y * w * 4, w * 4);
                     }
                 }
                 finally
@@ -1512,6 +1815,10 @@ namespace AmLyricsNativeOverlay
         public void Dispose()
         {
             ReleaseSurfaceBuffers();
+            ClearFontCache();
+            if (_centerFmt != null) { _centerFmt.Dispose(); _centerFmt = null; }
+            if (_measureFmt != null) { _measureFmt.Dispose(); _measureFmt = null; }
+            if (_warnFmt != null) { _warnFmt.Dispose(); _warnFmt = null; }
         }
     }
 
@@ -1520,28 +1827,47 @@ namespace AmLyricsNativeOverlay
         [STAThread]
         private static int Main()
         {
-            bool createdNew;
-            using (var mutex = new Mutex(true, "Local\\AmLyricsNativeOverlayV1", out createdNew))
+            try
             {
-                if (!createdNew)
+                bool createdNew;
+                using (var mutex = new Mutex(true, "Local\\AmLyricsNativeOverlayV1", out createdNew))
                 {
-                    // Brief grace window when re-opening right after a previous disconnect.
-                    try
+                    bool ownsMutex = createdNew;
+                    if (!ownsMutex)
                     {
-                        if (!mutex.WaitOne(400))
+                        // Brief grace window when re-opening right after a previous disconnect.
+                        try
+                        {
+                            ownsMutex = mutex.WaitOne(400);
+                        }
+                        catch (AbandonedMutexException)
+                        {
+                            ownsMutex = true;
+                        }
+                        if (!ownsMutex)
                         {
                             return 0;
                         }
                     }
-                    catch (AbandonedMutexException)
+                    try
                     {
-                        // Previous instance exited abnormally; take ownership cleanly.
+                        using (var app = new LayeredOverlayApp())
+                        {
+                            return app.Run();
+                        }
+                    }
+                    finally
+                    {
+                        if (ownsMutex)
+                        {
+                            try { mutex.ReleaseMutex(); } catch { }
+                        }
                     }
                 }
-                using (var app = new LayeredOverlayApp())
-                {
-                    return app.Run();
-                }
+            }
+            catch
+            {
+                return 1;
             }
         }
     }
