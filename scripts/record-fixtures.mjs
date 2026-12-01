@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createNeteaseSearchClient } from '../src/core/providers.ts';
 import { stripTitleDecorations } from '../src/core/text-normalize.ts';
 
 /**
@@ -37,47 +38,14 @@ const SINGLES_22 = [
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function sanitizeSong(s) {
-  return {
-    id: Number(s.id),
-    name: String(s.name ?? ''),
-    alias: Array.isArray(s.alia ?? s.alias) ? (s.alia ?? s.alias).map(String) : [],
-    tns: Array.isArray(s.tns ?? s.transNames) ? (s.tns ?? s.transNames).map(String) : [],
-    artists: (s.ar ?? s.artists ?? []).map((a) => ({
-      id: Number(a.id ?? 0),
-      name: String(a.name ?? ''),
-      alias: Array.isArray(a.alias) ? a.alias.map(String) : [],
-      tns: Array.isArray(a.tns) ? a.tns.map(String) : [],
-    })),
-    album: String(s.al?.name ?? s.album?.name ?? ''),
-    durationMs: Number(s.dt ?? s.duration ?? 0),
-  };
-}
+const neteaseSearch = createNeteaseSearchClient();
 
 async function fetchNetease(keyword, limit) {
-  const body = new URLSearchParams({
-    s: keyword,
-    type: '1',
-    limit: String(limit),
-    offset: '0',
-  });
-  const res = await fetch('https://music.163.com/api/cloudsearch/pc', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: body.toString(),
-  });
+  const res = await neteaseSearch(keyword, limit);
   if (!res.ok) {
-    throw new Error(`NetEase HTTP ${res.status} for "${keyword}"`);
+    throw new Error(`NetEase search failed for "${keyword}": ${res.error ?? `HTTP ${res.httpStatus} / code ${res.code}`}`);
   }
-  const json = await res.json();
-  if (json.code !== 200) {
-    throw new Error(`NetEase non-200 for "${keyword}": code=${json.code} msg=${json.message || json.msg}`);
-  }
-  const songs = (json.result?.songs || []).map(sanitizeSong);
-  return { code: json.code, limit, songs };
+  return { code: res.code, limit, songs: res.songs };
 }
 
 async function main() {

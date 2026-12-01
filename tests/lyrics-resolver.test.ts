@@ -5,6 +5,7 @@ import type {
   NeteaseLyricFn,
   NeteaseLyricResponse,
   NeteaseSearchFn,
+  NeteaseSearchResponse,
   NeteaseSongCandidate,
   NormalizedTrack,
   ResolvedLyricsResult,
@@ -44,6 +45,22 @@ function makeCandidate(overrides: Partial<NeteaseSongCandidate> = {}): NeteaseSo
   };
 }
 
+function makeSearchRes(
+  songs: NeteaseSongCandidate[] = [],
+  overrides: Partial<NeteaseSearchResponse> = {}
+): NeteaseSearchResponse {
+  return {
+    ok: true,
+    httpStatus: 200,
+    code: 200,
+    message: null,
+    isRateLimited: false,
+    songs,
+    error: null,
+    ...overrides,
+  };
+}
+
 function makeLyricRes(overrides: Partial<NeteaseLyricResponse> = {}): NeteaseLyricResponse {
   return {
     ok: true,
@@ -69,15 +86,7 @@ test('resolveTrackLyrics early-exits on Top-1 coherent bilingual and skips empty
     makeCandidate({ id: 102, durationMs: 200_100 }),
     makeCandidate({ id: 103, durationMs: 200_200 }),
   ];
-  const search: NeteaseSearchFn = async () => ({
-    ok: true,
-    httpStatus: 200,
-    code: 200,
-    message: null,
-    isRateLimited: false,
-    songs: candidates,
-    error: null,
-  });
+  const search: NeteaseSearchFn = async () => makeSearchRes(candidates);
 
   // Case 1: Top-1 is already bilingual_coherent -> only 1 lyric call
   const fetchedIds1: number[] = [];
@@ -131,15 +140,7 @@ test('resolveTrackLyrics protects exact-duration original from version_warning d
     makeCandidate({ id: 201, durationMs: 200_000 }), // strong
     makeCandidate({ id: 202, durationMs: 215_000 }), // version_warning (+15s)
   ];
-  const search: NeteaseSearchFn = async () => ({
-    ok: true,
-    httpStatus: 200,
-    code: 200,
-    message: null,
-    isRateLimited: false,
-    songs: candidates,
-    error: null,
-  });
+  const search: NeteaseSearchFn = async () => makeSearchRes(candidates);
 
   // Top-1 (strong) has coherent original; Top-2 (version_warning) has bilingual -> keep Top-1
   const resKeepExact = await resolveTrackLyrics(makeTrack(), {
@@ -173,19 +174,11 @@ test('resolveTrackLyrics handles instrumental, no_lyrics, rate-limit abort, and 
 
   const search: NeteaseSearchFn = async () => {
     searchCalls += 1;
-    return {
-      ok: true,
-      httpStatus: 200,
-      code: 200,
-      message: null,
-      isRateLimited: false,
-      songs: [
-        makeCandidate({ id: 301, durationMs: 200_000 }),
-        makeCandidate({ id: 302, durationMs: 200_000 }),
-        makeCandidate({ id: 303, durationMs: 200_000 }),
-      ],
-      error: null,
-    };
+    return makeSearchRes([
+      makeCandidate({ id: 301, durationMs: 200_000 }),
+      makeCandidate({ id: 302, durationMs: 200_000 }),
+      makeCandidate({ id: 303, durationMs: 200_000 }),
+    ]);
   };
 
   // Rate limit on Alt #2 aborts Alt #3 and does not cache partial result
@@ -209,15 +202,7 @@ test('resolveTrackLyrics handles instrumental, no_lyrics, rate-limit abort, and 
   const instRes = await resolveTrackLyrics(makeTrack({ trackKey: 'catalog:inst' }), {
     neteaseSearch: async () => {
       searchCalls += 1;
-      return {
-        ok: true,
-        httpStatus: 200,
-        code: 200,
-        message: null,
-        isRateLimited: false,
-        songs: [makeCandidate({ id: 401 })],
-        error: null,
-      };
+      return makeSearchRes([makeCandidate({ id: 401 })]);
     },
     neteaseLyric: async () => {
       lyricCalls += 1;
@@ -242,15 +227,7 @@ test('resolveTrackLyrics handles instrumental, no_lyrics, rate-limit abort, and 
 
   // All-empty alternates return no_lyrics
   const emptyRes = await resolveTrackLyrics(makeTrack({ trackKey: 'catalog:empty' }), {
-    neteaseSearch: async () => ({
-      ok: true,
-      httpStatus: 200,
-      code: 200,
-      message: null,
-      isRateLimited: false,
-      songs: [makeCandidate({ id: 501 })],
-      error: null,
-    }),
+    neteaseSearch: async () => makeSearchRes([makeCandidate({ id: 501 })]),
     neteaseLyric: async () => makeLyricRes({ lrc: '' }),
     lyricsCache,
   });
@@ -427,25 +404,9 @@ test('resolveTrackLyrics aborts lyric requests when search hit rate-limit or lyr
   const rateLimitedSearch: NeteaseSearchFn = async () => {
     searchRound += 1;
     if (searchRound === 1) {
-      return {
-        ok: true,
-        httpStatus: 200,
-        code: 200,
-        message: null,
-        isRateLimited: false,
-        songs: [makeCandidate({ id: 701, durationMs: 210_000 })], // version_warning (+10s)
-        error: null,
-      };
+      return makeSearchRes([makeCandidate({ id: 701, durationMs: 210_000 })]); // version_warning (+10s)
     }
-    return {
-      ok: false,
-      httpStatus: 429,
-      code: null,
-      message: null,
-      isRateLimited: true,
-      songs: [],
-      error: 'HTTP 429',
-    };
+    return makeSearchRes([], { ok: false, httpStatus: 429, code: null, isRateLimited: true, error: 'HTTP 429' });
   };
 
   const resSearchRl = await resolveTrackLyrics(makeTrack({ trackKey: 'catalog:srl' }), {
@@ -462,19 +423,12 @@ test('resolveTrackLyrics aborts lyric requests when search hit rate-limit or lyr
   // Alt #1 lyric timeout/unreachable aborts immediately without probing Alt #2 or Alt #3
   const probedIds: number[] = [];
   const resLyricTimeout = await resolveTrackLyrics(makeTrack({ trackKey: 'catalog:lto' }), {
-    neteaseSearch: async () => ({
-      ok: true,
-      httpStatus: 200,
-      code: 200,
-      message: null,
-      isRateLimited: false,
-      songs: [
+    neteaseSearch: async () =>
+      makeSearchRes([
         makeCandidate({ id: 801, durationMs: 200_000 }),
         makeCandidate({ id: 802, durationMs: 200_100 }),
         makeCandidate({ id: 803, durationMs: 200_200 }),
-      ],
-      error: null,
-    }),
+      ]),
     neteaseLyric: async (songId) => {
       probedIds.push(songId);
       return makeLyricRes({ ok: false, httpStatus: null, error: 'timeout' });
@@ -486,18 +440,11 @@ test('resolveTrackLyrics aborts lyric requests when search hit rate-limit or lyr
 
   // Top-1 empty shell + Top-2 transient error must return status='error' (never misleading 'no_lyrics')
   const resEmptyThenErr = await resolveTrackLyrics(makeTrack({ trackKey: 'catalog:ee' }), {
-    neteaseSearch: async () => ({
-      ok: true,
-      httpStatus: 200,
-      code: 200,
-      message: null,
-      isRateLimited: false,
-      songs: [
+    neteaseSearch: async () =>
+      makeSearchRes([
         makeCandidate({ id: 811, durationMs: 200_000 }),
         makeCandidate({ id: 812, durationMs: 200_050 }),
-      ],
-      error: null,
-    }),
+      ]),
     neteaseLyric: async (songId) =>
       songId === 811
         ? makeLyricRes({ lrc: '' })
@@ -514,15 +461,7 @@ test('bypassCache clears stale positive cache on unmatched, and setExternalResol
 
   // Populate positive cache first
   const first = await resolveTrackLyrics(track, {
-    neteaseSearch: async () => ({
-      ok: true,
-      httpStatus: 200,
-      code: 200,
-      message: null,
-      isRateLimited: false,
-      songs: [makeCandidate({ id: 901 })],
-      error: null,
-    }),
+    neteaseSearch: async () => makeSearchRes([makeCandidate({ id: 901 })]),
     neteaseLyric: async () => makeLyricRes({ lrc: BILINGUAL_LRC, tlyric: BILINGUAL_TLYRIC }),
     lyricsCache,
     negativeCache,
@@ -532,15 +471,7 @@ test('bypassCache clears stale positive cache on unmatched, and setExternalResol
 
   // bypassCache returns unmatched -> must remove stale positive cache entry to prevent conflict
   const second = await resolveTrackLyrics(track, {
-    neteaseSearch: async () => ({
-      ok: true,
-      httpStatus: 200,
-      code: 200,
-      message: null,
-      isRateLimited: false,
-      songs: [],
-      error: null,
-    }),
+    neteaseSearch: async () => makeSearchRes(),
     neteaseLyric: async () => makeLyricRes(),
     lyricsCache,
     negativeCache,

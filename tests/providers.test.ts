@@ -131,4 +131,28 @@ test('createNeteaseLyricClient detects instrumental flags and phrases and guards
   const nullRes = await nullJson('test', 5);
   assert.equal(nullRes.ok, false);
   assert.equal(nullRes.songs.length, 0);
+
+  // Code -460 rate limit and nolyric flag + fetch exception
+  const code460 = createNeteaseLyricClient((async () =>
+    mockResponse(200, JSON.stringify({ code: -460, message: 'Cheating' }))) as typeof fetch);
+  const res460 = await code460(5);
+  assert.equal(res460.ok, false);
+  assert.equal(res460.isRateLimited, true);
+
+  const nolyric = createNeteaseLyricClient((async () =>
+    mockResponse(200, JSON.stringify({ code: 200, nolyric: true }))) as typeof fetch);
+  const resNolyric = await nolyric(6);
+  assert.equal(resNolyric.ok, true);
+  assert.equal(resNolyric.isInstrumental, true);
+
+  const netErr = createNeteaseLyricClient((async () => {
+    throw new Error('network down');
+  }) as typeof fetch);
+  const resNetErr = await netErr(7);
+  assert.equal(resNetErr.ok, false);
+  assert.equal(resNetErr.error, 'network down');
+
+  const itunesNull = createItunesLookupClient((async () => mockResponse(200, 'null')) as typeof fetch);
+  const resItunesNull = await itunesNull('123', 'JP');
+  assert.equal(resItunesNull.ok, false);
 });

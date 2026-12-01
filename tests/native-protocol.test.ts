@@ -6,6 +6,7 @@ import {
   NATIVE_HOST_NAME,
 } from '../src/core/native-protocol.ts';
 import type { DisplayViewState } from '../src/core/sync-engine.ts';
+import { formatDiffSec, formatStatusMessage } from '../src/display/status-text.ts';
 
 function makeView(overrides: Partial<DisplayViewState> = {}): DisplayViewState {
   return {
@@ -117,4 +118,27 @@ test('areNativeFramesEqual suppresses duplicate frames and detects every visual 
   assert.equal(areNativeFramesEqual(base, { ...same, showTrans: false }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, warn: 'diff' }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, x: 10, y: 20 }), false);
+});
+
+test('status-text formats version diff and all display status modes consistently', () => {
+  assert.equal(formatDiffSec(12345), '版本差 Δ12.3s');
+  assert.equal(formatDiffSec(null), '版本差异');
+  assert.equal(formatDiffSec(Number.NaN), '版本差异');
+
+  assert.equal(formatStatusMessage(makeView({ mode: 'ready' })), '');
+  assert.match(formatStatusMessage(makeView({ mode: 'idle' })), /无播放曲目/);
+  assert.match(formatStatusMessage(makeView({ mode: 'loading', resolving: true })), /自动匹配/);
+  assert.match(formatStatusMessage(makeView({ mode: 'loading', resolving: false })), /等待歌词/);
+  assert.equal(formatStatusMessage(makeView({ mode: 'instrumental' })), '纯音乐，请欣赏');
+  assert.match(formatStatusMessage(makeView({ mode: 'no_lyrics' })), /暂无同步歌词/);
+  assert.match(formatStatusMessage(makeView({ mode: 'unmatched' })), /未找到高置信度/);
+  assert.match(formatStatusMessage(makeView({ mode: 'error', isRateLimited: true })), /风控冷却/);
+  assert.equal(
+    formatStatusMessage(makeView({ mode: 'error', isRateLimited: false, errorReason: 'timeout' })),
+    '歌词获取失败：timeout'
+  );
+  assert.match(
+    formatStatusMessage(makeView({ mode: 'error', isRateLimited: false, errorReason: null })),
+    /请稍后重试/
+  );
 });

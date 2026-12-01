@@ -6,6 +6,7 @@ import type {
   ItunesLookupFn,
   NegativeCacheEntry,
   NeteaseSearchFn,
+  NeteaseSearchResponse,
   NeteaseSongCandidate,
   NormalizedTrack,
 } from '../src/core/types.ts';
@@ -73,6 +74,22 @@ function makeCandidate(overrides: Partial<NeteaseSongCandidate>): NeteaseSongCan
     artists: [{ id: 1, name: 'Artist', alias: [], tns: [] }],
     album: 'Sample',
     durationMs: 200000,
+    ...overrides,
+  };
+}
+
+function makeSearchRes(
+  songs: NeteaseSongCandidate[] = [],
+  overrides: Partial<NeteaseSearchResponse> = {}
+): NeteaseSearchResponse {
+  return {
+    ok: true,
+    httpStatus: 200,
+    code: 200,
+    message: null,
+    isRateLimited: false,
+    songs,
+    error: null,
     ...overrides,
   };
 }
@@ -271,13 +288,8 @@ test('skips iTunes lookup for uploaded library tracks without catalogId', async 
     lookupCalls += 1;
     return { ok: true, httpStatus: 200, variant: null, error: null };
   };
-  const neteaseSearch: NeteaseSearchFn = async () => ({
-    ok: true,
-    httpStatus: 200,
-    code: 200,
-    message: null,
-    isRateLimited: false,
-    songs: [
+  const neteaseSearch: NeteaseSearchFn = async () =>
+    makeSearchRes([
       makeCandidate({
         id: 10001,
         name: '夜明けの歌',
@@ -285,9 +297,7 @@ test('skips iTunes lookup for uploaded library tracks without catalogId', async 
         album: 'First EP',
         durationMs: 215000,
       }),
-    ],
-    error: null,
-  });
+    ]);
 
   const res = await matchTrack(
     makeTrack({
@@ -309,13 +319,8 @@ test('skips iTunes lookup for uploaded library tracks without catalogId', async 
 });
 
 test('rejects cover and instrumental candidates unless source title shares the tag', async () => {
-  const neteaseSearch: NeteaseSearchFn = async () => ({
-    ok: true,
-    httpStatus: 200,
-    code: 200,
-    message: null,
-    isRateLimited: false,
-    songs: [
+  const neteaseSearch: NeteaseSearchFn = async () =>
+    makeSearchRes([
       makeCandidate({
         id: 20001,
         name: '日常 (Cover)',
@@ -330,9 +335,7 @@ test('rejects cover and instrumental candidates unless source title shares the t
         album: '日常',
         durationMs: 353340,
       }),
-    ],
-    error: null,
-  });
+    ]);
 
   const studioRes = await matchTrack(
     makeTrack({
@@ -360,13 +363,8 @@ test('rejects cover and instrumental candidates unless source title shares the t
 
 test('Gate 2 blocks same-script prolific artist collisions and ambiguous cross-script tracks, while allowing unique cross-script duplicates', async () => {
   // Same-script unrelated track within 1200ms must be rejected (no album match).
-  const sameScriptSearch: NeteaseSearchFn = async () => ({
-    ok: true,
-    httpStatus: 200,
-    code: 200,
-    message: null,
-    isRateLimited: false,
-    songs: [
+  const sameScriptSearch: NeteaseSearchFn = async () =>
+    makeSearchRes([
       makeCandidate({
         id: 30000,
         name: '全然違う曲',
@@ -374,9 +372,7 @@ test('Gate 2 blocks same-script prolific artist collisions and ambiguous cross-s
         album: 'Other Album',
         durationMs: 241000,
       }),
-    ],
-    error: null,
-  });
+    ]);
   const sameScript = await matchTrack(
     makeTrack({
       catalogId: null,
@@ -390,13 +386,8 @@ test('Gate 2 blocks same-script prolific artist collisions and ambiguous cross-s
   assert.equal(sameScript.status, 'unmatched');
 
   // Two distinct songs in window -> ambiguous -> rejected
-  const ambiguousSearch: NeteaseSearchFn = async () => ({
-    ok: true,
-    httpStatus: 200,
-    code: 200,
-    message: null,
-    isRateLimited: false,
-    songs: [
+  const ambiguousSearch: NeteaseSearchFn = async () =>
+    makeSearchRes([
       makeCandidate({
         id: 30001,
         name: '曲A',
@@ -411,9 +402,7 @@ test('Gate 2 blocks same-script prolific artist collisions and ambiguous cross-s
         album: 'Album Two',
         durationMs: 240400,
       }),
-    ],
-    error: null,
-  });
+    ]);
   const ambiguous = await matchTrack(
     makeTrack({
       catalogId: null,
@@ -427,13 +416,8 @@ test('Gate 2 blocks same-script prolific artist collisions and ambiguous cross-s
   assert.equal(ambiguous.status, 'unmatched');
 
   // Duplicate uploads of the same cross-script song within 500ms -> matched
-  const dupSearch: NeteaseSearchFn = async () => ({
-    ok: true,
-    httpStatus: 200,
-    code: 200,
-    message: null,
-    isRateLimited: false,
-    songs: [
+  const dupSearch: NeteaseSearchFn = async () =>
+    makeSearchRes([
       makeCandidate({
         id: 30010,
         name: '夏日狂想',
@@ -448,9 +432,7 @@ test('Gate 2 blocks same-script prolific artist collisions and ambiguous cross-s
         album: 'Album B',
         durationMs: 257409,
       }),
-    ],
-    error: null,
-  });
+    ]);
   const dupRes = await matchTrack(
     makeTrack({
       catalogId: null,
@@ -471,15 +453,7 @@ test('negative cache enforces TTL and max size, and rate-limit / partial-failure
   let calls = 0;
   const emptySearch: NeteaseSearchFn = async () => {
     calls += 1;
-    return {
-      ok: true,
-      httpStatus: 200,
-      code: 200,
-      message: null,
-      isRateLimited: false,
-      songs: [],
-      error: null,
-    };
+    return makeSearchRes();
   };
 
   let fakeNow = 1_000_000;
@@ -535,25 +509,11 @@ test('negative cache enforces TTL and max size, and rate-limit / partial-failure
   const partialRateLimit: NeteaseSearchFn = async () => {
     round += 1;
     if (round === 1) {
-      return {
-        ok: true,
-        httpStatus: 200,
-        code: 200,
-        message: null,
-        isRateLimited: false,
-        songs: [makeCandidate({ id: 555, name: 'Unrelated', artists: [{ id: 9, name: 'Nobody', alias: [], tns: [] }] })],
-        error: null,
-      };
+      return makeSearchRes([
+        makeCandidate({ id: 555, name: 'Unrelated', artists: [{ id: 9, name: 'Nobody', alias: [], tns: [] }] }),
+      ]);
     }
-    return {
-      ok: false,
-      httpStatus: 429,
-      code: null,
-      message: null,
-      isRateLimited: true,
-      songs: [],
-      error: 'HTTP 429',
-    };
+    return makeSearchRes([], { ok: false, httpStatus: 429, code: null, isRateLimited: true, error: 'HTTP 429' });
   };
   const errRes = await matchTrack(track, {
     neteaseSearch: partialRateLimit,
@@ -568,15 +528,12 @@ test('negative cache enforces TTL and max size, and rate-limit / partial-failure
   let timeoutRounds = 0;
   const timeoutSearch: NeteaseSearchFn = async () => {
     timeoutRounds += 1;
-    return {
+    return makeSearchRes([], {
       ok: false,
       httpStatus: null,
       code: null,
-      message: null,
-      isRateLimited: false,
-      songs: [],
       error: 'The operation was aborted due to timeout',
-    };
+    });
   };
   const timeoutRes = await matchTrack(
     makeTrack({ trackKey: 'catalog:timeout1', catalogId: null, title: 'Timeout Song', artist: 'Artist X' }),
