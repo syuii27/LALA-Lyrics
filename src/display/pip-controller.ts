@@ -25,17 +25,34 @@ export function attachPipSession(
     session?.close(false);
   }
 
+  function onForceCloseMessage(message: { type?: string }) {
+    if (message?.type === 'FORCE_CLOSE_PIP') {
+      session?.close(true);
+    }
+    return false;
+  }
+
   session = createDisplaySession(renderer, runtimeId, {
     isRendererAlive: () => !pipWindow.closed,
     onClose: () => {
       closed = true;
       pipWindow.removeEventListener('pagehide', onPipPageHide);
+      try {
+        chrome.runtime.onMessage.removeListener(onForceCloseMessage);
+      } catch {
+        // Ignore invalidated runtime.
+      }
       options.onClose?.();
     },
   });
 
   if (!closed) {
     pipWindow.addEventListener('pagehide', onPipPageHide, { once: true });
+    try {
+      chrome.runtime.onMessage.addListener(onForceCloseMessage);
+    } catch {
+      // Ignore invalidated runtime.
+    }
   }
 
   return {

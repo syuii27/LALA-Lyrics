@@ -50,7 +50,7 @@ export function buildNativeOverlayFrame(
 
   const frame: NativeOverlayFrameMessage = {
     type: 'frame',
-    mode: isReady ? 'ready' : view.mode,
+    mode: isReady ? 'ready' : view.mode === 'ready' ? 'loading' : view.mode,
     orig: isReady ? (currLine ? currLine.text : '') : '',
     trans: isReady && currLine?.translation ? currLine.translation : '',
     status: isReady ? '' : options.statusText,

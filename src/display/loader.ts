@@ -185,6 +185,7 @@
   let activeNative: NativeSessionHandle | null = null;
   let opening = false;
   let disposed = false;
+  let pageHidden = false;
   let hintTimerId: number | null = null;
 
   function isAlive(): boolean {
@@ -259,6 +260,7 @@
     transBtn.removeEventListener('click', onTransClick);
     nativeCloseBtn.removeEventListener('click', onNativeCloseClick);
     window.removeEventListener('pagehide', onHostPageHide);
+    window.removeEventListener('pageshow', onHostPageShow);
     if (activePip) {
       const s = activePip;
       activePip = null;
@@ -276,6 +278,7 @@
   }
 
   function onHostPageHide() {
+    pageHidden = true;
     if (activePip) {
       const s = activePip;
       activePip = null;
@@ -289,6 +292,10 @@
     syncUiMode();
   }
 
+  function onHostPageShow() {
+    pageHidden = false;
+  }
+
   async function onPipClick() {
     if (!isAlive()) {
       teardown();
@@ -298,6 +305,11 @@
     if (activePip) {
       activePip.close();
       return;
+    }
+    if (activeNative) {
+      const s = activeNative;
+      activeNative = null;
+      s.close();
     }
 
     const docPip = (
@@ -318,7 +330,7 @@
         disallowReturnToOpener: true,
       });
 
-      if (!isAlive()) {
+      if (!isAlive() || pageHidden) {
         openedWin.close();
         return;
       }
@@ -331,7 +343,7 @@
         ) => PipSessionHandle;
       };
 
-      if (!isAlive() || openedWin.closed || typeof mod.attachPipSession !== 'function') {
+      if (!isAlive() || pageHidden || openedWin.closed || typeof mod.attachPipSession !== 'function') {
         if (!openedWin.closed) openedWin.close();
         return;
       }
@@ -381,7 +393,7 @@
         ) => Promise<OpenNativeResult>;
       };
 
-      if (!isAlive() || typeof mod.openNativeOverlaySession !== 'function') {
+      if (!isAlive() || pageHidden || typeof mod.openNativeOverlaySession !== 'function') {
         nativeOpenBtn.textContent = '透明';
         return;
       }
@@ -390,15 +402,19 @@
         onStatusChange: (s) => {
           updateNativeControlStyles(s.unlocked, s.showTrans);
         },
-        onClose: () => {
+        onClose: (err) => {
           activeNative = null;
           nativeOpenBtn.textContent = '透明';
           syncUiMode();
+          if (err && isAlive() && !pageHidden) {
+            flashNativeHint('连接断开', `透明桌面歌词已断开：${err}`);
+          }
         },
       });
 
-      if (!isAlive()) {
+      if (!isAlive() || pageHidden) {
         if (res.ok) res.session.close();
+        nativeOpenBtn.textContent = '透明';
         return;
       }
 
@@ -446,5 +462,6 @@
   transBtn.addEventListener('click', onTransClick);
   nativeCloseBtn.addEventListener('click', onNativeCloseClick);
   window.addEventListener('pagehide', onHostPageHide);
+  window.addEventListener('pageshow', onHostPageShow);
   win.__amLyricsDisplayTeardown = teardown;
 })();

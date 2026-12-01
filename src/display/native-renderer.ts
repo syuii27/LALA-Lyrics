@@ -77,6 +77,75 @@ export async function openNativeOverlaySession(
   runtimeId: string,
   options: OpenNativeOverlayOptions = {}
 ): Promise<OpenNativeOverlayResult> {
+  let alive = true;
+  let mounted = false;
+  let closedBeforeMount = false;
+  let unlocked = false;
+  let showTrans = true;
+  let pendingInitPos: NativeOverlayPosition | null = null;
+  let lastFrame: NativeOverlayFrameMessage | null = null;
+  let closeReasonError: string | undefined;
+  let session: DisplaySessionHandle | null = null;
+
+  function removeStatusListener() {
+    try {
+      chrome.runtime.onMessage.removeListener(onStatusMessage);
+    } catch {
+      // Ignore invalidated runtime.
+    }
+  }
+
+  function handleRemoteDisconnect(error?: string) {
+    if (!alive) return;
+    alive = false;
+    if (error) {
+      closeReasonError = error;
+    }
+    if (!mounted) {
+      closedBeforeMount = true;
+      return;
+    }
+    session?.close(false);
+  }
+
+  function onStatusMessage(message: { type?: string; payload?: unknown }) {
+    if (message?.type !== 'NATIVE_STATUS_PUSH' || !message.payload) {
+      return false;
+    }
+    const payload = message.payload as {
+      open?: boolean;
+      unlocked?: boolean;
+      showTrans?: boolean;
+      error?: string | null;
+    };
+    if (!payload.open) {
+      handleRemoteDisconnect(payload.error ?? undefined);
+      return false;
+    }
+    if (typeof payload.unlocked === 'boolean') unlocked = payload.unlocked;
+    if (typeof payload.showTrans === 'boolean') {
+      showTrans = payload.showTrans;
+      if (lastFrame) {
+        lastFrame = { ...lastFrame, showTrans };
+      }
+    }
+    if (mounted) {
+      options.onStatusChange?.({ unlocked, showTrans });
+    }
+    return false;
+  }
+
+  // Register status push listener before NATIVE_OPEN so an early disconnect right after ready is never missed.
+  try {
+    chrome.runtime.onMessage.addListener(onStatusMessage);
+  } catch (err) {
+    return {
+      ok: false,
+      notInstalled: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
   let openRes:
     | {
         ok?: boolean;
@@ -91,6 +160,7 @@ export async function openNativeOverlaySession(
   try {
     openRes = (await chrome.runtime.sendMessage({ type: 'NATIVE_OPEN' })) as typeof openRes;
   } catch (err) {
+    removeStatusListener();
     return {
       ok: false,
       notInstalled: false,
@@ -98,50 +168,81 @@ export async function openNativeOverlaySession(
     };
   }
 
-  if (!openRes?.ok) {
+  if (!openRes?.ok || closedBeforeMount) {
+    removeStatusListener();
     return {
       ok: false,
       notInstalled: Boolean(openRes?.notInstalled),
-      error: openRes?.error ?? 'Native overlay unavailable',
+      error: closeReasonError ?? openRes?.error ?? 'Native overlay unavailable',
     };
   }
 
-  let alive = true;
-  let unlocked = Boolean(openRes.unlocked);
-  let showTrans = openRes.showTrans !== false;
-  let pendingInitPos: NativeOverlayPosition | null = openRes.pos ?? null;
-  let lastFrame: NativeOverlayFrameMessage | null = null;
-  let closeReasonError: string | undefined;
-  let session: DisplaySessionHandle | null = null;
+  unlocked = Boolean(openRes.unlocked);
+  showTrans = openRes.showTrans !== false;
+  pendingInitPos = openRes.pos ?? null;
 
   function sendFrame(frame: NativeOverlayFrameMessage) {
-    if (!alive || chrome.runtime?.id !== runtimeId) return;
+    if (!alive || chrome.runtime?.id !== runtimeId) {
+      handleRemoteDisconnect();
+      return;
+    }
     try {
       const p = chrome.runtime.sendMessage({ type: 'NATIVE_FRAME', payload: frame });
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {});
+      if (p && typeof p.then === 'function') {
+        p.then((res: { ok?: boolean; error?: string } | undefined) => {
+          if (alive && res && res.ok === false) {
+            handleRemoteDisconnect(res.error);
+          }
+        }).catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/Extension context invalidated|Receiving end does not exist/i.test(msg)) {
+            handleRemoteDisconnect(msg);
+          }
+        });
       }
-    } catch {
-      // Ignore invalidated runtime during teardown.
+    } catch (err) {
+      handleRemoteDisconnect(err instanceof Error ? err.message : String(err));
     }
   }
 
   function sendControl(payload: { unlocked?: boolean; showTrans?: boolean }) {
-    if (!alive || chrome.runtime?.id !== runtimeId) return;
+    if (!alive || chrome.runtime?.id !== runtimeId) {
+      handleRemoteDisconnect();
+      return;
+    }
     try {
       const p = chrome.runtime.sendMessage({ type: 'NATIVE_CONTROL', payload });
       if (p && typeof p.then === 'function') {
         p.then(
-          (res: { ok?: boolean; unlocked?: boolean; showTrans?: boolean } | undefined) => {
-            if (!alive || !res?.ok) return;
+          (
+            res:
+              | { ok?: boolean; error?: string; unlocked?: boolean; showTrans?: boolean }
+              | undefined
+          ) => {
+            if (!alive) return;
+            if (res && res.ok === false) {
+              handleRemoteDisconnect(res.error);
+              return;
+            }
+            if (!res?.ok) return;
             if (typeof res.unlocked === 'boolean') unlocked = res.unlocked;
-            if (typeof res.showTrans === 'boolean') showTrans = res.showTrans;
+            if (typeof res.showTrans === 'boolean') {
+              showTrans = res.showTrans;
+              if (lastFrame) {
+                lastFrame = { ...lastFrame, showTrans };
+              }
+            }
             options.onStatusChange?.({ unlocked, showTrans });
           }
-        ).catch(() => {});
+        ).catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/Extension context invalidated|Receiving end does not exist/i.test(msg)) {
+            handleRemoteDisconnect(msg);
+          }
+        });
       }
-    } catch {
-      // Ignore invalidated runtime.
+    } catch (err) {
+      handleRemoteDisconnect(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -176,45 +277,13 @@ export async function openNativeOverlaySession(
     },
   };
 
-  function onStatusMessage(message: { type?: string; payload?: unknown }) {
-    if (message?.type !== 'NATIVE_STATUS_PUSH' || !message.payload) {
-      return false;
-    }
-    const payload = message.payload as {
-      open?: boolean;
-      unlocked?: boolean;
-      showTrans?: boolean;
-      error?: string | null;
-    };
-    if (!payload.open) {
-      alive = false;
-      closeReasonError = payload.error ?? undefined;
-      session?.close(false);
-      return false;
-    }
-    if (typeof payload.unlocked === 'boolean') unlocked = payload.unlocked;
-    if (typeof payload.showTrans === 'boolean') {
-      showTrans = payload.showTrans;
-      if (lastFrame) {
-        lastFrame = { ...lastFrame, showTrans };
-      }
-    }
-    options.onStatusChange?.({ unlocked, showTrans });
-    return false;
-  }
-
-  chrome.runtime.onMessage.addListener(onStatusMessage);
-
+  mounted = true;
   session = createDisplaySession(renderer, runtimeId, {
     mode: 'native',
     isRendererAlive: () => alive,
     onClose: () => {
       alive = false;
-      try {
-        chrome.runtime.onMessage.removeListener(onStatusMessage);
-      } catch {
-        // Ignore invalidated runtime.
-      }
+      removeStatusListener();
       options.onClose?.(closeReasonError);
     },
   });

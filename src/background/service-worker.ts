@@ -52,7 +52,7 @@ const RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
 const NETWORK_ERROR_COOLDOWN_MS = 15 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_LYRICS_CACHE = DEFAULT_MAX_LYRICS_CACHE_ENTRIES;
-const NATIVE_READY_WAIT_MS = 350;
+const NATIVE_READY_WAIT_MS = 2500;
 
 const itunesLookup = createItunesLookupClient();
 const neteaseSearch = createNeteaseSearchClient();
@@ -66,6 +66,7 @@ let nativeOwnerTabId: number | null = null;
 let nativeUnlocked = false;
 let nativeShowTrans = true;
 let nativeSessionPos: NativeOverlayPosition | null = null;
+let cancelPendingNativeOpen: ((reason: string) => void) | null = null;
 let recentEvents: EventLogEntry[] = [];
 const negativeCache = new Map<string, NegativeCacheEntry>();
 const lyricsCache = new Map<string, ResolvedLyricsResult>();
@@ -228,6 +229,10 @@ function pruneStaleTabSnapshots(liveTabIds: Set<number>): boolean {
       pruned = true;
     }
   }
+  if (nativeOwnerTabId !== null && !liveTabIds.has(nativeOwnerTabId)) {
+    closeNativeOverlay(false);
+    pruned = true;
+  }
   return pruned;
 }
 
@@ -313,13 +318,29 @@ function notifyNativeOwnerStatus(tabId: number | null, error?: string): void {
     .catch(() => {});
 }
 
+function closeAllOpenPipTabs(): void {
+  if (pipOpenTabIds.size === 0) return;
+  const targets = [...pipOpenTabIds];
+  pipOpenTabIds.clear();
+  for (const tabId of targets) {
+    chrome.tabs.sendMessage(tabId, { type: 'FORCE_CLOSE_PIP' }).catch(() => {});
+  }
+  void enqueuePersist({ playback: true });
+}
+
 function closeNativeOverlay(notifyOwner: boolean, error?: string): void {
   const prevPort = nativePort;
   const prevOwner = nativeOwnerTabId;
+  const pendingCancel = cancelPendingNativeOpen;
+  cancelPendingNativeOpen = null;
   nativePortEpoch += 1;
   nativePort = null;
   nativeOwnerTabId = null;
   nativeUnlocked = false;
+
+  if (pendingCancel) {
+    pendingCancel(error ?? 'Native overlay closed');
+  }
 
   if (prevPort) {
     try {
@@ -343,6 +364,15 @@ function closeNativeOverlay(notifyOwner: boolean, error?: string): void {
   }
 }
 
+async function isTabStillOnAppleMusic(tabId: number): Promise<boolean> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    return typeof tab.url === 'string' && tab.url.startsWith('https://music.apple.com/');
+  } catch {
+    return false;
+  }
+}
+
 async function openNativeOverlay(
   tabId: number
 ): Promise<{
@@ -354,6 +384,9 @@ async function openNativeOverlay(
   pos?: NativeOverlayPosition | null;
 }> {
   await ensureHydrated();
+  if (!(await isTabStillOnAppleMusic(tabId))) {
+    return { ok: false, error: 'Tab is no longer on Apple Music' };
+  }
   if (nativePort) {
     closeNativeOverlay(nativeOwnerTabId !== tabId);
   }
@@ -385,22 +418,24 @@ async function openNativeOverlay(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (cancelPendingNativeOpen === cancelSelf) {
+        cancelPendingNativeOpen = null;
+      }
       resolve(res);
     };
+
+    const cancelSelf = (reason: string) => {
+      finish({ ok: false, error: reason });
+    };
+    cancelPendingNativeOpen = cancelSelf;
 
     const timer = setTimeout(() => {
       if (epoch !== nativePortEpoch || nativePort !== port) {
         finish({ ok: false, error: 'Native overlay replaced' });
         return;
       }
-      const tabSnap = snapshotsByTab[String(tabId)] ?? selectActiveSnapshot();
-      coordinator.onActiveTrack(tabSnap?.track ?? null);
-      finish({
-        ok: true,
-        unlocked: nativeUnlocked,
-        showTrans: nativeShowTrans,
-        pos: nativeSessionPos,
-      });
+      closeNativeOverlay(false);
+      finish({ ok: false, notInstalled: false, error: 'Native overlay startup timed out' });
     }, NATIVE_READY_WAIT_MS);
 
     port.onMessage.addListener((rawMsg: unknown) => {
@@ -409,14 +444,25 @@ async function openNativeOverlay(
       if (!msg || typeof msg.type !== 'string') return;
 
       if (msg.type === 'ready') {
-        const tabSnap = snapshotsByTab[String(tabId)] ?? selectActiveSnapshot();
-        coordinator.onActiveTrack(tabSnap?.track ?? null);
-        finish({
-          ok: true,
-          unlocked: nativeUnlocked,
-          showTrans: nativeShowTrans,
-          pos: nativeSessionPos,
-        });
+        void (async () => {
+          if (epoch !== nativePortEpoch || nativePort !== port) return;
+          if (!(await isTabStillOnAppleMusic(tabId))) {
+            closeNativeOverlay(false);
+            finish({ ok: false, error: 'Tab navigated away during startup' });
+            return;
+          }
+          if (epoch !== nativePortEpoch || nativePort !== port) return;
+          // Enforce runtime mutual exclusion with Document PiP across all tabs (D-008).
+          closeAllOpenPipTabs();
+          const tabSnap = snapshotsByTab[String(tabId)] ?? null;
+          coordinator.onActiveTrack(tabSnap?.track ?? null);
+          finish({
+            ok: true,
+            unlocked: nativeUnlocked,
+            showTrans: nativeShowTrans,
+            pos: nativeSessionPos,
+          });
+        })();
       } else if (
         msg.type === 'moved' &&
         typeof msg.x === 'number' &&
@@ -570,7 +616,7 @@ async function dropTabSnapshot(tabId: number): Promise<void> {
   }
   const activeDisplayTabs = getActiveDisplayTabIds();
   if (activeDisplayTabs.size > 0) {
-    const active = selectActiveSnapshot(activeDisplayTabs) ?? selectActiveSnapshot();
+    const active = selectActiveSnapshot(activeDisplayTabs);
     coordinator.onActiveTrack(active?.track ?? null);
     void broadcastLyricsState();
   } else {
@@ -611,7 +657,7 @@ async function savePlaybackSnapshot(tabId: number, snapshot: PlaybackSnapshot): 
   const activeDisplayTabs = getActiveDisplayTabIds();
   if (activeDisplayTabs.size > 0) {
     const prevActiveTrackKey = coordinator.getActiveTrackKey();
-    const active = selectActiveSnapshot(activeDisplayTabs) ?? selectActiveSnapshot();
+    const active = selectActiveSnapshot(activeDisplayTabs);
     broadcastTriggeredInTick = false;
     coordinator.onActiveTrack(active?.track ?? null);
     if (!broadcastTriggeredInTick && (active?.track?.trackKey ?? null) !== prevActiveTrackKey) {
@@ -837,8 +883,11 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
     (async () => {
       await ensureHydrated();
       if (isOpen) {
+        if (nativePort) {
+          closeNativeOverlay(true);
+        }
         pipOpenTabIds.add(senderTabId);
-        const tabSnap = snapshotsByTab[String(senderTabId)] ?? selectActiveSnapshot();
+        const tabSnap = snapshotsByTab[String(senderTabId)] ?? null;
         coordinator.onActiveTrack(tabSnap?.track ?? null);
       } else {
         pipOpenTabIds.delete(senderTabId);
@@ -865,6 +914,9 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
       liveIds.add(senderTabId);
       let playbackDirty = pruneStaleTabSnapshots(liveIds);
       if (pipIsOpen && !pipOpenTabIds.has(senderTabId)) {
+        if (nativePort) {
+          closeNativeOverlay(true);
+        }
         pipOpenTabIds.add(senderTabId);
         playbackDirty = true;
       }
@@ -872,7 +924,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
         void enqueuePersist({ playback: true });
       }
       if (pipOpenTabIds.has(senderTabId) || nativeOwnerTabId === senderTabId) {
-        const tabSnap = snapshotsByTab[String(senderTabId)] ?? selectActiveSnapshot();
+        const tabSnap = snapshotsByTab[String(senderTabId)] ?? null;
         if (tabSnap?.track) {
           coordinator.onActiveTrack(tabSnap.track);
         }
@@ -905,7 +957,11 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
     const senderTabId = sender.tab!.id as number;
     if (nativePort && nativeOwnerTabId === senderTabId) {
       try {
-        nativePort.postMessage(message.payload as NativeOverlayFrameMessage);
+        // Override showTrans with SW's authoritative state to prevent stale-frame races with NATIVE_CONTROL.
+        nativePort.postMessage({
+          ...(message.payload as NativeOverlayFrameMessage),
+          showTrans: nativeShowTrans,
+        });
         sendResponse({ ok: true });
       } catch (err) {
         closeNativeOverlay(true, err instanceof Error ? err.message : String(err));

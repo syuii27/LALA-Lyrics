@@ -89,6 +89,14 @@ test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready fr
   assert.equal(unmatched.trans, '');
   assert.equal(unmatched.status, 'Unmatched');
   assert.equal(unmatched.lang, 'other');
+
+  // Defensive case: mode='ready' with frame=null degrades cleanly to 'loading' rather than emitting broken ready frame
+  const readyWithoutFrame = buildNativeOverlayFrame(
+    makeView({ mode: 'ready', frame: null }),
+    { showTrans: true, statusText: 'Loading', warnText: '' }
+  );
+  assert.equal(readyWithoutFrame.mode, 'loading');
+  assert.equal(readyWithoutFrame.status, 'Loading');
 });
 
 test('areNativeFramesEqual suppresses duplicate frames and detects every visual field delta', () => {
