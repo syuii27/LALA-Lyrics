@@ -79,6 +79,24 @@ export async function openNativeOverlaySession(
     session?.close(false);
   }
 
+  function applyNativeStatus(patch: { unlocked?: boolean; showTrans?: boolean }) {
+    let changed = false;
+    if (typeof patch.unlocked === 'boolean' && patch.unlocked !== unlocked) {
+      unlocked = patch.unlocked;
+      changed = true;
+    }
+    if (typeof patch.showTrans === 'boolean' && patch.showTrans !== showTrans) {
+      showTrans = patch.showTrans;
+      if (lastFrame) {
+        lastFrame = { ...lastFrame, showTrans };
+      }
+      changed = true;
+    }
+    if (mounted && changed) {
+      options.onStatusChange?.({ unlocked, showTrans });
+    }
+  }
+
   function onStatusMessage(message: { type?: string; payload?: unknown }) {
     if (message?.type !== 'NATIVE_STATUS_PUSH' || !message.payload) {
       return false;
@@ -93,16 +111,7 @@ export async function openNativeOverlaySession(
       handleRemoteDisconnect(payload.error ?? undefined);
       return false;
     }
-    if (typeof payload.unlocked === 'boolean') unlocked = payload.unlocked;
-    if (typeof payload.showTrans === 'boolean') {
-      showTrans = payload.showTrans;
-      if (lastFrame) {
-        lastFrame = { ...lastFrame, showTrans };
-      }
-    }
-    if (mounted) {
-      options.onStatusChange?.({ unlocked, showTrans });
-    }
+    applyNativeStatus(payload);
     return false;
   }
 
@@ -152,17 +161,25 @@ export async function openNativeOverlaySession(
   showTrans = openRes.showTrans !== false;
   pendingInitPos = openRes.pos ?? null;
 
-  function sendFrame(frame: NativeOverlayFrameMessage) {
+  function sendNativeMessage<T extends { ok?: boolean; error?: string }>(
+    message: Record<string, unknown>,
+    onOk?: (res: T) => void
+  ) {
     if (!alive || chrome.runtime?.id !== runtimeId) {
       handleRemoteDisconnect();
       return;
     }
     try {
-      const p = chrome.runtime.sendMessage({ type: 'NATIVE_FRAME', payload: frame });
+      const p = chrome.runtime.sendMessage(message);
       if (p && typeof p.then === 'function') {
-        p.then((res: { ok?: boolean; error?: string } | undefined) => {
-          if (alive && res && res.ok === false) {
+        p.then((res: T | undefined) => {
+          if (!alive) return;
+          if (res && res.ok === false) {
             handleRemoteDisconnect(res.error);
+            return;
+          }
+          if (res?.ok && onOk) {
+            onOk(res);
           }
         }).catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
@@ -176,45 +193,15 @@ export async function openNativeOverlaySession(
     }
   }
 
+  function sendFrame(frame: NativeOverlayFrameMessage) {
+    sendNativeMessage({ type: 'NATIVE_FRAME', payload: frame });
+  }
+
   function sendControl(payload: { unlocked?: boolean; showTrans?: boolean }) {
-    if (!alive || chrome.runtime?.id !== runtimeId) {
-      handleRemoteDisconnect();
-      return;
-    }
-    try {
-      const p = chrome.runtime.sendMessage({ type: 'NATIVE_CONTROL', payload });
-      if (p && typeof p.then === 'function') {
-        p.then(
-          (
-            res:
-              | { ok?: boolean; error?: string; unlocked?: boolean; showTrans?: boolean }
-              | undefined
-          ) => {
-            if (!alive) return;
-            if (res && res.ok === false) {
-              handleRemoteDisconnect(res.error);
-              return;
-            }
-            if (!res?.ok) return;
-            if (typeof res.unlocked === 'boolean') unlocked = res.unlocked;
-            if (typeof res.showTrans === 'boolean') {
-              showTrans = res.showTrans;
-              if (lastFrame) {
-                lastFrame = { ...lastFrame, showTrans };
-              }
-            }
-            options.onStatusChange?.({ unlocked, showTrans });
-          }
-        ).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (/Extension context invalidated|Receiving end does not exist/i.test(msg)) {
-            handleRemoteDisconnect(msg);
-          }
-        });
-      }
-    } catch (err) {
-      handleRemoteDisconnect(err instanceof Error ? err.message : String(err));
-    }
+    sendNativeMessage<{ ok?: boolean; error?: string; unlocked?: boolean; showTrans?: boolean }>(
+      { type: 'NATIVE_CONTROL', payload },
+      (res) => applyNativeStatus(res)
+    );
   }
 
   const renderer: LyricsRenderer = {
@@ -248,16 +235,27 @@ export async function openNativeOverlaySession(
     },
   };
 
-  mounted = true;
   session = createDisplaySession(renderer, runtimeId, {
     mode: 'native',
     isRendererAlive: () => alive,
     onClose: () => {
       alive = false;
       removeStatusListener();
-      options.onClose?.(closeReasonError);
+      if (mounted) {
+        options.onClose?.(closeReasonError);
+      }
     },
   });
+
+  if (!alive) {
+    session.close(false);
+    return {
+      ok: false,
+      notInstalled: false,
+      error: closeReasonError ?? 'Native overlay disconnected',
+    };
+  }
+  mounted = true;
 
   return {
     ok: true,

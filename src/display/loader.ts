@@ -2,6 +2,7 @@
   const HOST_ELEMENT_ID = 'am-lyrics-pip-launcher-host';
   const PIP_WIDTH = 500;
   const PIP_HEIGHT = 116;
+  const NATIVE_DEFAULT_TITLE = '开启纯透明鼠标穿透桌面歌词（需先运行一次安装脚本）';
 
   interface DocumentPictureInPictureApi {
     requestWindow: (options?: {
@@ -150,7 +151,7 @@
   nativeOpenBtn.type = 'button';
   nativeOpenBtn.className = 'seg';
   nativeOpenBtn.textContent = '透明';
-  nativeOpenBtn.title = '开启纯透明鼠标穿透桌面歌词（需先运行一次安装脚本）';
+  nativeOpenBtn.title = NATIVE_DEFAULT_TITLE;
 
   // Native active controls (shown only while transparent desktop lyrics are open).
   const nativeDot = document.createElement('span');
@@ -203,15 +204,20 @@
     }
   }
 
+  function resetNativeOpenBtn() {
+    clearHintTimer();
+    nativeOpenBtn.textContent = '透明';
+    nativeOpenBtn.title = NATIVE_DEFAULT_TITLE;
+  }
+
   function flashNativeHint(text: string, tooltip: string) {
     clearHintTimer();
     nativeOpenBtn.textContent = text;
     nativeOpenBtn.title = tooltip;
     hintTimerId = window.setTimeout(() => {
       hintTimerId = null;
-      if (!activeNative && !activePip) {
-        nativeOpenBtn.textContent = '透明';
-        nativeOpenBtn.title = '开启纯透明鼠标穿透桌面歌词（需先运行一次安装脚本）';
+      if (!opening) {
+        resetNativeOpenBtn();
       }
     }, 3800);
   }
@@ -250,6 +256,20 @@
     nativeOpenBtn.classList.toggle('hidden', pipOpen);
   }
 
+  function closeActiveSessions() {
+    if (activePip) {
+      const s = activePip;
+      activePip = null;
+      s.close();
+    }
+    if (activeNative) {
+      const s = activeNative;
+      activeNative = null;
+      s.close();
+    }
+    resetNativeOpenBtn();
+  }
+
   function teardown() {
     if (disposed) return;
     disposed = true;
@@ -261,16 +281,7 @@
     nativeCloseBtn.removeEventListener('click', onNativeCloseClick);
     window.removeEventListener('pagehide', onHostPageHide);
     window.removeEventListener('pageshow', onHostPageShow);
-    if (activePip) {
-      const s = activePip;
-      activePip = null;
-      s.close();
-    }
-    if (activeNative) {
-      const s = activeNative;
-      activeNative = null;
-      s.close();
-    }
+    closeActiveSessions();
     host.remove();
     if (win.__amLyricsDisplayRuntimeId === runtimeId) {
       delete win.__amLyricsDisplayRuntimeId;
@@ -279,16 +290,7 @@
 
   function onHostPageHide() {
     pageHidden = true;
-    if (activePip) {
-      const s = activePip;
-      activePip = null;
-      s.close();
-    }
-    if (activeNative) {
-      const s = activeNative;
-      activeNative = null;
-      s.close();
-    }
+    closeActiveSessions();
     syncUiMode();
   }
 
@@ -311,6 +313,7 @@
       activeNative = null;
       s.close();
     }
+    resetNativeOpenBtn();
 
     const docPip = (
       window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi }
@@ -394,7 +397,7 @@
       };
 
       if (!isAlive() || pageHidden || typeof mod.openNativeOverlaySession !== 'function') {
-        nativeOpenBtn.textContent = '透明';
+        resetNativeOpenBtn();
         return;
       }
 
@@ -404,7 +407,7 @@
         },
         onClose: (err) => {
           activeNative = null;
-          nativeOpenBtn.textContent = '透明';
+          resetNativeOpenBtn();
           syncUiMode();
           if (err && isAlive() && !pageHidden) {
             flashNativeHint('连接断开', `透明桌面歌词已断开：${err}`);
@@ -414,7 +417,7 @@
 
       if (!isAlive() || pageHidden) {
         if (res.ok) res.session.close();
-        nativeOpenBtn.textContent = '透明';
+        resetNativeOpenBtn();
         return;
       }
 
@@ -428,7 +431,7 @@
         return;
       }
 
-      clearHintTimer();
+      resetNativeOpenBtn();
       activeNative = res.session;
       updateNativeControlStyles(res.unlocked, res.showTrans);
       syncUiMode();

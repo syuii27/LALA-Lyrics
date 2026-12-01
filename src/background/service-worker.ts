@@ -1,6 +1,7 @@
 import type {
   DiagnosticProbeReport,
   NegativeCacheEntry,
+  NormalizedTrack,
   PlaybackSnapshot,
   RawPlaybackPayload,
   ResolvedLyricsResult,
@@ -173,6 +174,28 @@ function recordResolutionCooldown(resolved: ResolvedLyricsResult): void {
   }
 }
 
+function toErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+async function resolveAndPersistTrack(track: NormalizedTrack, bypassCache = false) {
+  const prevKeys = new Set(lyricsCache.keys());
+  const detailed = await resolveTrackLyricsDetailed(track, {
+    itunesLookup,
+    neteaseSearch,
+    neteaseLyric,
+    lyricsCache,
+    maxLyricsCacheEntries: MAX_LYRICS_CACHE,
+    negativeCache,
+    negativeCacheTtlMs: NEGATIVE_CACHE_TTL_MS,
+    bypassCache,
+  });
+  recordLyricsCacheDelta(prevKeys, track.trackKey);
+  recordResolutionCooldown(detailed.resolved);
+  await enqueuePersist({ lyricsMeta: true });
+  return detailed;
+}
+
 const coordinator = createTrackResolutionCoordinator({
   debounceMs: DEFAULT_DEBOUNCE_MS,
   getCachedResult(trackKey) {
@@ -193,19 +216,7 @@ const coordinator = createTrackResolutionCoordinator({
     isRateLimit: cooldownIsRateLimit,
   }),
   async resolveTrack(track) {
-    const prevKeys = new Set(lyricsCache.keys());
-    const { resolved } = await resolveTrackLyricsDetailed(track, {
-      itunesLookup,
-      neteaseSearch,
-      neteaseLyric,
-      lyricsCache,
-      maxLyricsCacheEntries: MAX_LYRICS_CACHE,
-      negativeCache,
-      negativeCacheTtlMs: NEGATIVE_CACHE_TTL_MS,
-    });
-    recordLyricsCacheDelta(prevKeys, track.trackKey);
-    recordResolutionCooldown(resolved);
-    await enqueuePersist({ lyricsMeta: true });
+    const { resolved } = await resolveAndPersistTrack(track, false);
     return resolved;
   },
   onStateChange() {
@@ -434,8 +445,8 @@ async function openNativeOverlay(
         finish({ ok: false, error: 'Native overlay replaced' });
         return;
       }
-      closeNativeOverlay(false);
       finish({ ok: false, notInstalled: false, error: 'Native overlay startup timed out' });
+      closeNativeOverlay(false);
     }, NATIVE_READY_WAIT_MS);
 
     port.onMessage.addListener((rawMsg: unknown) => {
@@ -447,8 +458,8 @@ async function openNativeOverlay(
         void (async () => {
           if (epoch !== nativePortEpoch || nativePort !== port) return;
           if (!(await isTabStillOnAppleMusic(tabId))) {
-            closeNativeOverlay(false);
             finish({ ok: false, error: 'Tab navigated away during startup' });
+            closeNativeOverlay(false);
             return;
           }
           if (epoch !== nativePortEpoch || nativePort !== port) return;
@@ -511,15 +522,8 @@ function ensureHydrated(): Promise<void> {
   if (!hydrationPromise) {
     hydrationPromise = (async () => {
       try {
-        const data = await chrome.storage.session.get([
-          STORAGE_KEY_SNAPSHOTS,
-          STORAGE_KEY_PIP_TABS,
-          STORAGE_KEY_NATIVE_POS,
-          STORAGE_KEY_NEG_CACHE,
-          STORAGE_KEY_LC_KEYS,
-          STORAGE_KEY_COOLDOWN,
-          STORAGE_KEY_COOLDOWN_KIND,
-        ]);
+        // Single session storage read loads metadata + all cached lyrics entries in one round-trip.
+        const data = await chrome.storage.session.get(null);
         if (data[STORAGE_KEY_SNAPSHOTS] && typeof data[STORAGE_KEY_SNAPSHOTS] === 'object') {
           snapshotsByTab = data[STORAGE_KEY_SNAPSHOTS] as Record<string, PlaybackSnapshot>;
         }
@@ -550,22 +554,16 @@ function ensureHydrated(): Promise<void> {
           }
         }
         if (Array.isArray(data[STORAGE_KEY_LC_KEYS])) {
-          const trackKeys = (data[STORAGE_KEY_LC_KEYS] as unknown[]).filter(
-            (k): k is string => typeof k === 'string' && k.length > 0
-          );
-          if (trackKeys.length > 0) {
-            const storageKeys = trackKeys.map((k) => LC_KEY_PREFIX + k);
-            const entries = await chrome.storage.session.get(storageKeys);
-            for (const trackKey of trackKeys) {
-              const item = entries[LC_KEY_PREFIX + trackKey] as ResolvedLyricsResult | undefined;
-              if (
-                item &&
-                typeof item === 'object' &&
-                item.trackKey === trackKey &&
-                Array.isArray(item.lines)
-              ) {
-                setLyricsCacheEntry(lyricsCache, item, MAX_LYRICS_CACHE);
-              }
+          for (const trackKey of data[STORAGE_KEY_LC_KEYS]) {
+            if (typeof trackKey !== 'string' || !trackKey) continue;
+            const item = data[LC_KEY_PREFIX + trackKey] as ResolvedLyricsResult | undefined;
+            if (
+              item &&
+              typeof item === 'object' &&
+              item.trackKey === trackKey &&
+              Array.isArray(item.lines)
+            ) {
+              setLyricsCacheEntry(lyricsCache, item, MAX_LYRICS_CACHE);
             }
           }
         }
@@ -598,6 +596,11 @@ function selectActiveSnapshot(filterTabIds?: Set<number>): PlaybackSnapshot | nu
     return b.observedAtMs - a.observedAtMs;
   });
   return sorted[0] ?? null;
+}
+
+function selectPreferredActiveSnapshot(): PlaybackSnapshot | null {
+  const displayTabs = getActiveDisplayTabIds();
+  return (displayTabs.size > 0 ? selectActiveSnapshot(displayTabs) : null) ?? selectActiveSnapshot();
 }
 
 async function dropTabSnapshot(tabId: number): Promise<void> {
@@ -729,7 +732,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbeReport> {
   await ensureHydrated();
-  const activeSnapshot = selectActiveSnapshot();
+  const activeSnapshot = selectPreferredActiveSnapshot();
   const track = activeSnapshot?.track ?? null;
 
   if (!track) {
@@ -746,20 +749,7 @@ async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbe
     );
   }
 
-  const prevKeys = new Set(lyricsCache.keys());
-  const { resolved, matchResult } = await resolveTrackLyricsDetailed(track, {
-    itunesLookup,
-    neteaseSearch,
-    neteaseLyric,
-    lyricsCache,
-    maxLyricsCacheEntries: MAX_LYRICS_CACHE,
-    negativeCache,
-    negativeCacheTtlMs: NEGATIVE_CACHE_TTL_MS,
-    bypassCache,
-  });
-
-  recordLyricsCacheDelta(prevKeys, track.trackKey);
-  recordResolutionCooldown(resolved);
+  const { resolved, matchResult } = await resolveAndPersistTrack(track, bypassCache);
   const current = coordinator.getCurrentResolved();
   const keepExistingReady =
     resolved.status === 'error' &&
@@ -769,7 +759,6 @@ async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbe
   if (!keepExistingReady) {
     coordinator.setExternalResolved(resolved);
   }
-  await enqueuePersist({ lyricsMeta: true });
 
   const jp = matchResult?.enrichedVariants[0] ?? null;
   const queriesRun = matchResult?.queriesRun ?? [];
@@ -835,11 +824,14 @@ async function runDiagnosticProbe(bypassCache: boolean): Promise<DiagnosticProbe
 }
 
 function isAppleMusicSender(sender: chrome.runtime.MessageSender): boolean {
+  // Check sender.url (the content script's own document URL) first: on cross-origin navigation away from
+  // Apple Music without the "tabs" permission, sender.tab.url becomes undefined while sender.url stays valid.
+  const docUrl = sender.url ?? sender.tab?.url;
   return (
     sender.id === chrome.runtime.id &&
     typeof sender.tab?.id === 'number' &&
-    typeof sender.tab?.url === 'string' &&
-    sender.tab.url.startsWith('https://music.apple.com/')
+    typeof docUrl === 'string' &&
+    docUrl.startsWith('https://music.apple.com/')
   );
 }
 
@@ -847,248 +839,256 @@ function isExtensionPageSender(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !sender.tab;
 }
 
+function replyAsync(
+  sendResponse: (res?: unknown) => void,
+  work: () => Promise<unknown>,
+  onError: (err: unknown) => unknown = () => ({ ok: false })
+): true {
+  work().then(sendResponse, (err) => sendResponse(onError(err)));
+  return true;
+}
+
 chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknown }, sender, sendResponse) => {
-  if (message?.type === 'PLAYBACK_RAW' && message.payload) {
-    if (!isAppleMusicSender(sender)) {
-      sendResponse({ ok: false, error: 'Unauthorized sender' });
-      return false;
-    }
-    const normalized = normalizePlaybackPayload(message.payload as RawPlaybackPayload);
-    savePlaybackSnapshot(sender.tab!.id as number, normalized)
-      .then(() => sendResponse({ ok: true }))
-      .catch(() => sendResponse({ ok: false }));
-    return true;
-  }
-
-  if (message?.type === 'TAB_UNLOADING') {
-    if (!isAppleMusicSender(sender)) {
-      sendResponse({ ok: false, error: 'Unauthorized sender' });
-      return false;
-    }
-    const senderTabId = sender.tab!.id as number;
-    ensureHydrated()
-      .then(() => dropTabSnapshot(senderTabId))
-      .then(() => sendResponse({ ok: true }))
-      .catch(() => sendResponse({ ok: false }));
-    return true;
-  }
-
-  if (message?.type === 'PIP_VISIBILITY') {
-    if (!isAppleMusicSender(sender)) {
-      sendResponse({ ok: false, error: 'Unauthorized sender' });
-      return false;
-    }
-    const senderTabId = sender.tab!.id as number;
-    const isOpen = Boolean((message.payload as { open?: boolean } | undefined)?.open);
-    (async () => {
-      await ensureHydrated();
-      if (isOpen) {
-        if (nativePort) {
-          closeNativeOverlay(true);
-        }
-        pipOpenTabIds.add(senderTabId);
-        const tabSnap = snapshotsByTab[String(senderTabId)] ?? null;
-        coordinator.onActiveTrack(tabSnap?.track ?? null);
-      } else {
-        pipOpenTabIds.delete(senderTabId);
-        if (getActiveDisplayTabIds().size === 0) {
-          coordinator.onActiveTrack(null);
-        }
+  const type = message?.type;
+  switch (type) {
+    case 'PLAYBACK_RAW': {
+      if (!message.payload) return false;
+      if (!isAppleMusicSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender' });
+        return false;
       }
-      await enqueuePersist({ playback: true });
-      sendResponse({ ok: true });
-    })().catch(() => sendResponse({ ok: false }));
-    return true;
-  }
-
-  if (message?.type === 'GET_PAGE_LYRICS_STATE') {
-    if (!isAppleMusicSender(sender)) {
-      sendResponse({ error: 'Unauthorized sender' });
-      return false;
-    }
-    const senderTabId = sender.tab!.id as number;
-    const pipIsOpen = Boolean((message.payload as { pipOpen?: boolean } | undefined)?.pipOpen);
-    (async () => {
-      await ensureHydrated();
-      const liveIds = new Set(await queryAppleMusicTabIds());
-      liveIds.add(senderTabId);
-      let playbackDirty = pruneStaleTabSnapshots(liveIds);
-      if (pipIsOpen && !pipOpenTabIds.has(senderTabId)) {
-        if (nativePort) {
-          closeNativeOverlay(true);
-        }
-        pipOpenTabIds.add(senderTabId);
-        playbackDirty = true;
-      }
-      if (playbackDirty) {
-        void enqueuePersist({ playback: true });
-      }
-      if (pipOpenTabIds.has(senderTabId) || nativeOwnerTabId === senderTabId) {
-        const tabSnap = snapshotsByTab[String(senderTabId)] ?? null;
-        if (tabSnap?.track) {
-          coordinator.onActiveTrack(tabSnap.track);
-        }
-      }
-      sendResponse(buildTabLyricsPayload(senderTabId));
-    })().catch((err) => {
-      sendResponse({ error: err instanceof Error ? err.message : String(err) });
-    });
-    return true;
-  }
-
-  if (message?.type === 'NATIVE_OPEN') {
-    if (!isAppleMusicSender(sender)) {
-      sendResponse({ ok: false, error: 'Unauthorized sender' });
-      return false;
-    }
-    openNativeOverlay(sender.tab!.id as number)
-      .then((res) => sendResponse(res))
-      .catch((err) =>
-        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
-      );
-    return true;
-  }
-
-  if (message?.type === 'NATIVE_FRAME' && message.payload) {
-    if (!isAppleMusicSender(sender)) {
-      sendResponse({ ok: false, error: 'Unauthorized sender' });
-      return false;
-    }
-    const senderTabId = sender.tab!.id as number;
-    if (nativePort && nativeOwnerTabId === senderTabId) {
-      try {
-        // Override showTrans with SW's authoritative state to prevent stale-frame races with NATIVE_CONTROL.
-        nativePort.postMessage({
-          ...(message.payload as NativeOverlayFrameMessage),
-          showTrans: nativeShowTrans,
-        });
-        sendResponse({ ok: true });
-      } catch (err) {
-        closeNativeOverlay(true, err instanceof Error ? err.message : String(err));
-        sendResponse({ ok: false, error: 'Native pipe write failed' });
-      }
-    } else {
-      sendResponse({ ok: false, error: 'Native overlay not open' });
-    }
-    return false;
-  }
-
-  if (message?.type === 'NATIVE_CONTROL') {
-    const allowed =
-      isExtensionPageSender(sender) ||
-      (isAppleMusicSender(sender) && sender.tab!.id === nativeOwnerTabId);
-    if (!allowed) {
-      sendResponse({ ok: false, error: 'Unauthorized sender' });
-      return false;
-    }
-    if (!nativePort) {
-      sendResponse({ ok: false, error: 'Native overlay not open' });
-      return false;
-    }
-    const ctrl = (message.payload ?? {}) as { unlocked?: boolean; showTrans?: boolean };
-    if (typeof ctrl.unlocked === 'boolean') {
-      nativeUnlocked = ctrl.unlocked;
-    }
-    if (typeof ctrl.showTrans === 'boolean') {
-      nativeShowTrans = ctrl.showTrans;
-    }
-    try {
-      nativePort.postMessage({
-        type: 'control',
-        unlocked: nativeUnlocked,
-        showTrans: nativeShowTrans,
+      const normalized = normalizePlaybackPayload(message.payload as RawPlaybackPayload);
+      return replyAsync(sendResponse, async () => {
+        await savePlaybackSnapshot(sender.tab!.id as number, normalized);
+        return { ok: true };
       });
-      notifyNativeOwnerStatus(nativeOwnerTabId);
-      sendResponse({
-        ok: true,
-        open: true,
-        unlocked: nativeUnlocked,
-        showTrans: nativeShowTrans,
+    }
+
+    case 'TAB_UNLOADING': {
+      if (!isAppleMusicSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender' });
+        return false;
+      }
+      const senderTabId = sender.tab!.id as number;
+      return replyAsync(sendResponse, async () => {
+        await ensureHydrated();
+        await dropTabSnapshot(senderTabId);
+        return { ok: true };
       });
-    } catch (err) {
-      closeNativeOverlay(true, err instanceof Error ? err.message : String(err));
-      sendResponse({ ok: false, error: 'Native control write failed' });
     }
-    return false;
-  }
 
-  if (message?.type === 'NATIVE_CLOSE') {
-    const allowed =
-      isExtensionPageSender(sender) ||
-      (isAppleMusicSender(sender) && sender.tab!.id === nativeOwnerTabId);
-    if (!allowed) {
-      sendResponse({ ok: false, error: 'Unauthorized sender' });
-      return false;
-    }
-    closeNativeOverlay(isExtensionPageSender(sender));
-    sendResponse({ ok: true });
-    return false;
-  }
-
-  if (message?.type === 'GET_STATE') {
-    if (!isExtensionPageSender(sender)) {
-      sendResponse({ error: 'Unauthorized sender' });
-      return false;
-    }
-    (async () => {
-      await ensureHydrated();
-      const liveTabIds = await queryAppleMusicTabIds();
-      if (pruneStaleTabSnapshots(new Set(liveTabIds))) {
-        void enqueuePersist({ playback: true });
+    case 'PIP_VISIBILITY': {
+      if (!isAppleMusicSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender' });
+        return false;
       }
-      let active = selectActiveSnapshot();
-      let appleMusicTabs = liveTabIds.length;
-      if (message.payload === 'refresh' || active === null) {
-        appleMusicTabs = await requestFreshSnapshotFromAppleMusicTabs();
-        if (appleMusicTabs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, 120));
-          active = selectActiveSnapshot();
+      const senderTabId = sender.tab!.id as number;
+      const isOpen = Boolean((message.payload as { open?: boolean } | undefined)?.open);
+      return replyAsync(sendResponse, async () => {
+        await ensureHydrated();
+        if (isOpen) {
+          if (nativePort) {
+            closeNativeOverlay(true);
+          }
+          pipOpenTabIds.add(senderTabId);
+          const tabSnap = snapshotsByTab[String(senderTabId)] ?? null;
+          coordinator.onActiveTrack(tabSnap?.track ?? null);
+        } else {
+          pipOpenTabIds.delete(senderTabId);
+          if (getActiveDisplayTabIds().size === 0) {
+            coordinator.onActiveTrack(null);
+          }
         }
+        await enqueuePersist({ playback: true });
+        return { ok: true };
+      });
+    }
+
+    case 'GET_PAGE_LYRICS_STATE': {
+      if (!isAppleMusicSender(sender)) {
+        sendResponse({ error: 'Unauthorized sender' });
+        return false;
       }
-
-      if (active?.track) {
-        coordinator.onActiveTrack(active.track);
-      }
-
-      const current = coordinator.getCurrentResolved();
-      const activeResolved =
-        current && active?.track && current.trackKey === active.track.trackKey ? current : null;
-
-      sendResponse({
-        snapshot: active,
-        resolvedLyrics: activeResolved,
-        resolving: Boolean(active?.track && coordinator.isPendingOrInFlight(active.track.trackKey)),
-        sessionCache: {
-          lyricsCount: lyricsCache.size,
-          negativeCount: negativeCache.size,
-          rateLimitRemainingMs: Math.max(0, rateLimitUntilMs - Date.now()),
+      const senderTabId = sender.tab!.id as number;
+      const pipIsOpen = Boolean((message.payload as { pipOpen?: boolean } | undefined)?.pipOpen);
+      return replyAsync(
+        sendResponse,
+        async () => {
+          await ensureHydrated();
+          const liveIds = new Set(await queryAppleMusicTabIds());
+          liveIds.add(senderTabId);
+          let playbackDirty = pruneStaleTabSnapshots(liveIds);
+          if (pipIsOpen && !pipOpenTabIds.has(senderTabId)) {
+            if (nativePort) {
+              closeNativeOverlay(true);
+            }
+            pipOpenTabIds.add(senderTabId);
+            playbackDirty = true;
+          }
+          if (playbackDirty) {
+            void enqueuePersist({ playback: true });
+          }
+          if (pipOpenTabIds.has(senderTabId) || nativeOwnerTabId === senderTabId) {
+            const tabSnap = snapshotsByTab[String(senderTabId)] ?? null;
+            if (tabSnap?.track) {
+              coordinator.onActiveTrack(tabSnap.track);
+            }
+          }
+          return buildTabLyricsPayload(senderTabId);
         },
-        recentEvents,
-        appleMusicTabs,
-        nativeOverlay: {
-          open: nativePort !== null,
+        (err) => ({ error: toErrorMessage(err) })
+      );
+    }
+
+    case 'NATIVE_OPEN': {
+      if (!isAppleMusicSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender' });
+        return false;
+      }
+      return replyAsync(
+        sendResponse,
+        () => openNativeOverlay(sender.tab!.id as number),
+        (err) => ({ ok: false, error: toErrorMessage(err) })
+      );
+    }
+
+    case 'NATIVE_FRAME': {
+      if (!message.payload) return false;
+      if (!isAppleMusicSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender' });
+        return false;
+      }
+      const senderTabId = sender.tab!.id as number;
+      if (nativePort && nativeOwnerTabId === senderTabId) {
+        try {
+          // Override showTrans with SW's authoritative state to prevent stale-frame races with NATIVE_CONTROL.
+          nativePort.postMessage({
+            ...(message.payload as NativeOverlayFrameMessage),
+            showTrans: nativeShowTrans,
+          });
+          sendResponse({ ok: true });
+        } catch (err) {
+          closeNativeOverlay(true, toErrorMessage(err));
+          sendResponse({ ok: false, error: 'Native pipe write failed' });
+        }
+      } else {
+        sendResponse({ ok: false, error: 'Native overlay not open' });
+      }
+      return false;
+    }
+
+    case 'NATIVE_CONTROL': {
+      const allowed =
+        isExtensionPageSender(sender) ||
+        (isAppleMusicSender(sender) && sender.tab!.id === nativeOwnerTabId);
+      if (!allowed) {
+        sendResponse({ ok: false, error: 'Unauthorized sender' });
+        return false;
+      }
+      if (!nativePort) {
+        sendResponse({ ok: false, error: 'Native overlay not open' });
+        return false;
+      }
+      const ctrl = (message.payload ?? {}) as { unlocked?: boolean; showTrans?: boolean };
+      if (typeof ctrl.unlocked === 'boolean') nativeUnlocked = ctrl.unlocked;
+      if (typeof ctrl.showTrans === 'boolean') nativeShowTrans = ctrl.showTrans;
+      try {
+        nativePort.postMessage({
+          type: 'control',
           unlocked: nativeUnlocked,
           showTrans: nativeShowTrans,
-        },
-      });
-    })().catch((err) => {
-      sendResponse({ error: err instanceof Error ? err.message : String(err) });
-    });
-    return true;
-  }
-
-  if (message?.type === 'RUN_CONNECTIVITY_PROBE') {
-    if (!isExtensionPageSender(sender)) {
-      sendResponse({ ok: false, error: 'Unauthorized sender' });
+        });
+        notifyNativeOwnerStatus(nativeOwnerTabId);
+        sendResponse({
+          ok: true,
+          open: true,
+          unlocked: nativeUnlocked,
+          showTrans: nativeShowTrans,
+        });
+      } catch (err) {
+        closeNativeOverlay(true, toErrorMessage(err));
+        sendResponse({ ok: false, error: 'Native control write failed' });
+      }
       return false;
     }
-    runDiagnosticProbe(true)
-      .then((report) => sendResponse({ ok: true, report }))
-      .catch((err) =>
-        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
-      );
-    return true;
-  }
 
-  return false;
+    case 'NATIVE_CLOSE': {
+      const allowed =
+        isExtensionPageSender(sender) ||
+        (isAppleMusicSender(sender) && sender.tab!.id === nativeOwnerTabId);
+      if (!allowed) {
+        sendResponse({ ok: false, error: 'Unauthorized sender' });
+        return false;
+      }
+      closeNativeOverlay(isExtensionPageSender(sender));
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    case 'GET_STATE': {
+      if (!isExtensionPageSender(sender)) {
+        sendResponse({ error: 'Unauthorized sender' });
+        return false;
+      }
+      return replyAsync(
+        sendResponse,
+        async () => {
+          await ensureHydrated();
+          const liveTabIds = await queryAppleMusicTabIds();
+          if (pruneStaleTabSnapshots(new Set(liveTabIds))) {
+            void enqueuePersist({ playback: true });
+          }
+          let active = selectPreferredActiveSnapshot();
+          let appleMusicTabs = liveTabIds.length;
+          if (message.payload === 'refresh' || active === null) {
+            appleMusicTabs = await requestFreshSnapshotFromAppleMusicTabs();
+            if (appleMusicTabs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, 120));
+              active = selectPreferredActiveSnapshot();
+            }
+          }
+
+          if (active?.track) {
+            coordinator.onActiveTrack(active.track);
+          }
+
+          const activeResolved = resolveLyricsForTrackKey(active?.track?.trackKey ?? null);
+
+          return {
+            snapshot: active,
+            resolvedLyrics: activeResolved,
+            resolving: Boolean(active?.track && coordinator.isPendingOrInFlight(active.track.trackKey)),
+            sessionCache: {
+              lyricsCount: lyricsCache.size,
+              negativeCount: negativeCache.size,
+              rateLimitRemainingMs: Math.max(0, rateLimitUntilMs - Date.now()),
+            },
+            recentEvents,
+            appleMusicTabs,
+            nativeOverlay: {
+              open: nativePort !== null,
+              unlocked: nativeUnlocked,
+              showTrans: nativeShowTrans,
+            },
+          };
+        },
+        (err) => ({ error: toErrorMessage(err) })
+      );
+    }
+
+    case 'RUN_CONNECTIVITY_PROBE': {
+      if (!isExtensionPageSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender' });
+        return false;
+      }
+      return replyAsync(
+        sendResponse,
+        async () => ({ ok: true, report: await runDiagnosticProbe(true) }),
+        (err) => ({ ok: false, error: toErrorMessage(err) })
+      );
+    }
+
+    default:
+      return false;
+  }
 });

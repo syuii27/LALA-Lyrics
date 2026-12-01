@@ -169,37 +169,41 @@ function renderLyricsCard(res: StateResponse) {
 function buildStateSignature(res: StateResponse | undefined): string {
   if (!res) return 'null';
   if (res.error) return `err:${res.error}`;
-  const s = res.snapshot;
-  const t = s?.track;
   const r = res.resolvedLyrics;
   const c = res.sessionCache;
-  const ev = res.recentEvents;
-  const topEv = Array.isArray(ev) && ev.length > 0 ? String(ev[0]?.atIso ?? '') : '';
-  return [
-    res.appleMusicTabs ?? 0,
-    res.resolving ? 1 : 0,
-    s?.source ?? '',
-    s?.eventName ?? '',
-    s?.observedAtMs ?? 0,
-    s?.isPlaying ? 1 : 0,
-    s?.currentTimeMs ?? 0,
-    t?.trackKey ?? '',
-    r?.trackKey ?? '',
-    r?.status ?? '',
-    r?.matchedSong?.id ?? '',
-    r?.qualityTier ?? '',
-    r?.lines.length ?? 0,
-    r?.fromSessionCache ? 1 : 0,
-    r?.error ?? '',
-    c?.lyricsCount ?? 0,
-    c?.negativeCount ?? 0,
-    Math.ceil((c?.rateLimitRemainingMs ?? 0) / 1000),
-    Array.isArray(ev) ? ev.length : 0,
-    topEv,
-    res.nativeOverlay?.open ? 1 : 0,
-    res.nativeOverlay?.unlocked ? 1 : 0,
-    res.nativeOverlay?.showTrans ? 1 : 0,
-  ].join('|');
+  const ev = Array.isArray(res.recentEvents) ? res.recentEvents : [];
+  return JSON.stringify({
+    tabs: res.appleMusicTabs ?? 0,
+    resolving: Boolean(res.resolving),
+    snap: res.snapshot ?? null,
+    lyrics: r
+      ? {
+          trackKey: r.trackKey,
+          status: r.status,
+          hasTranslation: r.hasTranslation,
+          fromSessionCache: r.fromSessionCache,
+          versionWarning: r.versionWarning,
+          qualityTier: r.qualityTier,
+          alternatesCount: r.alternatesTried.length,
+          offsetMs: r.offsetMs,
+          matchedSong: r.matchedSong,
+          lineCount: r.lines.length,
+          translatedCount: r.lines.filter((l) => l.translation !== null).length,
+          preview: formatPreviewLines(r.lines),
+          rateLimited: r.rateLimited,
+          error: r.error,
+        }
+      : null,
+    cache: c
+      ? {
+          lyricsCount: c.lyricsCount,
+          negativeCount: c.negativeCount,
+          cooldownSec: Math.ceil(c.rateLimitRemainingMs / 1000),
+        }
+      : null,
+    evHead: [ev.length, ev[0]?.atIso ?? '', ev[0]?.eventName ?? ''],
+    overlay: res.nativeOverlay ?? null,
+  });
 }
 
 function renderNativeSection(overlay: StateResponse['nativeOverlay']) {
@@ -349,39 +353,32 @@ copyBtn.addEventListener('click', async () => {
   }
 });
 
-nativeUnlockBtn.addEventListener('click', async () => {
+async function sendNativeAction(message: Record<string, unknown>) {
+  try {
+    const res = (await chrome.runtime.sendMessage(message)) as
+      | { ok?: boolean; error?: string }
+      | undefined;
+    if (res && res.ok === false) {
+      statusMsg.textContent = res.error ?? '透明桌面歌词操作失败';
+    }
+    await fetchState(false);
+  } catch (err) {
+    statusMsg.textContent = err instanceof Error ? err.message : String(err);
+  }
+}
+
+nativeUnlockBtn.addEventListener('click', () => {
   const curUnlocked = Boolean(lastState?.nativeOverlay?.unlocked);
-  try {
-    await chrome.runtime.sendMessage({
-      type: 'NATIVE_CONTROL',
-      payload: { unlocked: !curUnlocked },
-    });
-    await fetchState(false);
-  } catch (err) {
-    statusMsg.textContent = err instanceof Error ? err.message : String(err);
-  }
+  void sendNativeAction({ type: 'NATIVE_CONTROL', payload: { unlocked: !curUnlocked } });
 });
 
-nativeTransBtn.addEventListener('click', async () => {
+nativeTransBtn.addEventListener('click', () => {
   const curShowTrans = lastState?.nativeOverlay?.showTrans !== false;
-  try {
-    await chrome.runtime.sendMessage({
-      type: 'NATIVE_CONTROL',
-      payload: { showTrans: !curShowTrans },
-    });
-    await fetchState(false);
-  } catch (err) {
-    statusMsg.textContent = err instanceof Error ? err.message : String(err);
-  }
+  void sendNativeAction({ type: 'NATIVE_CONTROL', payload: { showTrans: !curShowTrans } });
 });
 
-nativeCloseBtn.addEventListener('click', async () => {
-  try {
-    await chrome.runtime.sendMessage({ type: 'NATIVE_CLOSE' });
-    await fetchState(false);
-  } catch (err) {
-    statusMsg.textContent = err instanceof Error ? err.message : String(err);
-  }
+nativeCloseBtn.addEventListener('click', () => {
+  void sendNativeAction({ type: 'NATIVE_CLOSE' });
 });
 
 function scheduleNextPoll() {

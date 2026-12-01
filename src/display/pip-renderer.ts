@@ -1,4 +1,3 @@
-import type { LrcLine } from '../core/types.ts';
 import type { DisplayViewState, LyricsLanguage, LyricsRenderer } from '../core/sync-engine.ts';
 import { formatDiffSec, formatStatusMessage } from './status-text.ts';
 
@@ -211,12 +210,12 @@ const PIP_STYLES = `
   }
 `;
 
-function toHtmlLang(lang: LyricsLanguage): string {
-  if (lang === 'ja') return 'ja';
-  if (lang === 'ko') return 'ko';
-  if (lang === 'zh') return 'zh-CN';
-  return 'en';
-}
+const HTML_LANG_MAP: Record<LyricsLanguage, string> = {
+  ja: 'ja',
+  ko: 'ko',
+  zh: 'zh-CN',
+  other: 'en',
+};
 
 export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   const doc = pipWindow.document;
@@ -348,18 +347,8 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   pipWindow.addEventListener('pagehide', clearHoverTimer, { once: true });
   transBtn.addEventListener('click', onToggleTranslation);
 
-  let lastMode = '';
-  let lastTrackKey: string | null = null;
-  let lastTrackTitle = '';
-  let lastTrackArtist = '';
-  let lastIsPlaying = false;
-  let lastHasTranslation = false;
-  let lastLyricsLang: LyricsLanguage = 'other';
-  let lastVersionWarning: string | null = null;
-  let lastVersionDiffMs: number | null = null;
-  let lastStatusText = '';
-  let lastCurrLine: LrcLine | null = null;
-  let hasRenderedOnce = false;
+  let prevView: DisplayViewState | null = null;
+  let prevStatusText = '';
 
   return {
     render(view: DisplayViewState) {
@@ -367,48 +356,39 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
 
       const statusText = formatStatusMessage(view);
       const currLine = view.frame?.currentLine ?? null;
+      const prevLine = prevView?.frame?.currentLine ?? null;
 
       if (
-        hasRenderedOnce &&
-        view.mode === lastMode &&
-        view.trackKey === lastTrackKey &&
-        view.trackTitle === lastTrackTitle &&
-        view.trackArtist === lastTrackArtist &&
-        view.isPlaying === lastIsPlaying &&
-        view.hasTranslation === lastHasTranslation &&
-        view.lyricsLang === lastLyricsLang &&
-        view.versionWarning === lastVersionWarning &&
-        view.versionDiffMs === lastVersionDiffMs &&
-        statusText === lastStatusText &&
-        currLine === lastCurrLine
+        prevView &&
+        view.mode === prevView.mode &&
+        view.trackKey === prevView.trackKey &&
+        view.trackTitle === prevView.trackTitle &&
+        view.trackArtist === prevView.trackArtist &&
+        view.isPlaying === prevView.isPlaying &&
+        view.hasTranslation === prevView.hasTranslation &&
+        view.lyricsLang === prevView.lyricsLang &&
+        view.versionWarning === prevView.versionWarning &&
+        view.versionDiffMs === prevView.versionDiffMs &&
+        statusText === prevStatusText &&
+        currLine === prevLine
       ) {
         return;
       }
 
       const metaChanged =
-        !hasRenderedOnce ||
-        view.trackTitle !== lastTrackTitle ||
-        view.trackArtist !== lastTrackArtist;
-      const langChanged = !hasRenderedOnce || view.lyricsLang !== lastLyricsLang;
+        !prevView ||
+        view.trackTitle !== prevView.trackTitle ||
+        view.trackArtist !== prevView.trackArtist;
+      const langChanged = !prevView || view.lyricsLang !== prevView.lyricsLang;
       const lineChanged =
-        hasRenderedOnce &&
+        prevView !== null &&
         view.mode === 'ready' &&
-        lastMode === 'ready' &&
-        view.trackKey === lastTrackKey &&
-        currLine !== lastCurrLine;
+        prevView.mode === 'ready' &&
+        view.trackKey === prevView.trackKey &&
+        currLine !== prevLine;
 
-      hasRenderedOnce = true;
-      lastMode = view.mode;
-      lastTrackKey = view.trackKey;
-      lastTrackTitle = view.trackTitle;
-      lastTrackArtist = view.trackArtist;
-      lastIsPlaying = view.isPlaying;
-      lastHasTranslation = view.hasTranslation;
-      lastLyricsLang = view.lyricsLang;
-      lastVersionWarning = view.versionWarning;
-      lastVersionDiffMs = view.versionDiffMs;
-      lastStatusText = statusText;
-      lastCurrLine = currLine;
+      prevView = view;
+      prevStatusText = statusText;
 
       if (metaChanged) {
         metaEl.replaceChildren();
@@ -425,7 +405,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       }
 
       if (langChanged) {
-        currOrigEl.lang = toHtmlLang(view.lyricsLang);
+        currOrigEl.lang = HTML_LANG_MAP[view.lyricsLang];
       }
 
       if (view.versionWarning) {
@@ -492,6 +472,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
       }
     },
     destroy() {
+      prevView = null;
       clearHoverTimer();
       activeLineAnim?.cancel();
       activeLineAnim = null;
