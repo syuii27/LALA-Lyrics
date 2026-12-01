@@ -1,10 +1,14 @@
 (() => {
   const HOST_ELEMENT_ID = 'am-lyrics-pip-launcher-host';
   const PIP_WIDTH = 460;
-  const PIP_HEIGHT = 196;
+  const PIP_HEIGHT = 176;
 
   interface DocumentPictureInPictureApi {
-    requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
+    requestWindow: (options?: {
+      width?: number;
+      height?: number;
+      disallowReturnToOpener?: boolean;
+    }) => Promise<Window>;
   }
 
   interface PipSessionHandle {
@@ -39,31 +43,37 @@
   launcherStyle.textContent = `
     .launcher {
       position: fixed;
-      right: 18px;
-      bottom: 18px;
+      right: 16px;
+      bottom: 16px;
       z-index: 2147483640;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      padding: 8px 13px;
+      gap: 6px;
+      padding: 6px 11px;
       border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(24, 24, 29, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(20, 21, 26, 0.92);
       color: #f4f4f5;
       font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 500;
       cursor: pointer;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-      transition: background 0.15s ease, transform 0.15s ease;
+      opacity: 0.48;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+      transition: opacity 0.16s ease, background 0.15s ease, transform 0.15s ease;
+    }
+    .launcher:hover,
+    .launcher:focus-visible,
+    .launcher.is-open {
+      opacity: 1;
+      background: rgba(32, 33, 42, 0.98);
     }
     .launcher:hover {
-      background: rgba(39, 39, 48, 0.98);
       transform: translateY(-1px);
     }
     .dot {
-      width: 7px;
-      height: 7px;
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
       background: #71717a;
       flex-shrink: 0;
@@ -81,7 +91,7 @@
   const dot = document.createElement('span');
   dot.className = 'dot';
   const label = document.createElement('span');
-  label.textContent = '双语歌词';
+  label.textContent = '歌词';
   button.append(dot, label);
   shadow.append(launcherStyle, button);
 
@@ -100,8 +110,9 @@
   }
 
   function setButtonOpen(isOpen: boolean) {
+    button.classList.toggle('is-open', isOpen);
     dot.classList.toggle('active', isOpen);
-    label.textContent = isOpen ? '关闭歌词窗' : '双语歌词';
+    label.textContent = isOpen ? '关闭歌词' : '歌词';
   }
 
   function teardown() {
@@ -157,6 +168,7 @@
       openedWin = await docPip.requestWindow({
         width: PIP_WIDTH,
         height: PIP_HEIGHT,
+        disallowReturnToOpener: true,
       });
 
       if (!isAlive()) {

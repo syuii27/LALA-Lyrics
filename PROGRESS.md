@@ -8,33 +8,29 @@
 
 ## 当前状态
 
-已完成 MVP（Step 1–4）、双代理审查三组加固及全部四阶段轻量化与代码精简（按用户确认的 1B 按需匹配 + 2A 保留探针轻改 + 3 同意去启动按钮 `backdrop-filter`），32/32 本地离线测试与 15 产物构建校验全部通过，准备在 Edge 实机复核轻量化与按需休眠表现。
+已完成纯扩展阶段 1（Document PiP 极简优化与展示会话解耦），33/33 本地离线测试与 17 产物构建校验全部通过；准备在 Edge 实机复测，随后按用户确认推进阶段 2“最少偏离纯扩展”的纯透明与鼠标穿透桌面歌词方案。
 
 ## 最近完成
 
-- 阶段 1（提交 `2f6c655`）：
-  - `main-world.ts` 延后 DOM/MediaSession 读取、将永续 3s `fallbackPoll` 改为有限退避加 `play`/`visibilitychange` 唤醒，并在 PiP 关闭期间停发稳态 `playbackTimeDidChange`；`bridge.ts` 仅转发状态跃迁并监听 `pagehide`/`pageshow` 上报 `TAB_UNLOADING`。
-  - `service-worker.ts` 移除无 `"tabs"` 权限反成全网唤醒源的 `chrome.tabs.onUpdated`、优化 `tabs.onRemoved` 无关标签快速返回不水合整表、落地 1B 按需匹配（仅 `pipOpenTabIds` 非空或弹窗打开时联网匹配），并配合 `lyrics-resolver.ts` 透传 `retryAtMs` 在页面侧单次 `setTimeout` 实现冷却到期自动重试。
-- 阶段 2（提交 `967638e`）：
-  - `sync-engine.ts` 新增纯函数 `computeNextWakeDelayMs`（按下一句时间戳动态单次 `setTimeout`，播放态 1.5s 校漂封顶，暂停/非 `ready`/末句后返回 `null` 即 0 定时器）与对应单测。
-  - `pip-controller.ts` 移除 60fps `rAF` 与 100ms 轮询，改为解耦的事件驱动调度（挂在音频播放免节流页面侧，正向复用至未来原生展示层）、缓存 `boundAudio` 节点并改为零分配标量/引用脏检查。
-- 阶段 3（提交 `e7e0e4d`）：
-  - `display/loader.ts` 仅留无 `backdrop-filter` 的轻入口按钮（5.3 KB，零启动 import/监听/IPC），用户点击 `requestWindow()` 后懒加载 `pip-controller.js`，关窗立即卸载全部监听并释放歌词引用。
-  - `service-worker.ts` 将 `chrome.storage.session` 改为按曲分键 `lc:<trackKey>` + `lcKeys` 索引、删除 `activeResolved` 副本与 `recentEvents` 落盘、读缓存命中不写盘，并合并 `manifest.json` 与 `executeScript` 的 `ISOLATED` 条目。
-- 阶段 4（本次提交）：
-  - `scripts/build.mjs` 跳过全空白纯类型产物（消除死文件 `dist/core/types.js`，产物 16 -> 15 个）。
-  - 抽离 `createEmptyResolvedResult`、`makeFailedAlternateTrace`、`buildMatchResult` 与 `sync-engine` base 对象，移除 `providers.ts` 冗余 `buildTimeoutSignal` 回退与旧 `getRateLimitUntilMs` 兼容路径。
-  - 按 2A 优化 `popup.ts`（轮询 800ms -> 2000ms、紧凑字段签名取代对全量 `lines` 的 `JSON.stringify`、选择性重绘事件日志、移除冗余 250ms 刷新定时器），并同步更新 `REQUIREMENTS.md`、`README.md` 与 `PROGRESS.md`。
+- 核心语种判定（`src/core/sync-engine.ts`、`tests/sync-engine.test.ts`）：
+  - 新增纯函数 `detectLyricsLanguage`（按整曲原文自动判定 `ja` / `ko` / `zh` / `other`，并用 `WeakMap` 按歌词数组引用缓存），在 `DisplayViewState` 暴露 `hasTranslation` 与 `lyricsLang`，避免日语汉字按中文字形渲染并为后续原生透明层复用语种信息。
+- 展示层解耦与 Document PiP 极简优化（`src/display/`、`src/manifest.json`）：
+  - 将原 `pip-controller.ts` 拆为与展示形态无关的 `display/session.ts`（时钟锚点、事件驱动按句调度、SW 同步、冷却重试）与 `display/pip-renderer.ts`（纯 Document PiP 渲染器），`pip-controller.ts` 收敛为轻薄胶水入口；同步补齐 `manifest.json` 的 `web_accessible_resources`。
+  - 去掉 PiP 窗口内部重复顶栏与多余 `×` 按钮，打开时渐进传入 `disallowReturnToOpener: true`（保留浏览器记忆尺寸位置）；常态仅显示纯净歌词（`version_warning` 版本差保持极细常驻角标满足 `D-007`），鼠标悬停淡入歌名与单个“译”开关（无译文自动隐藏，点击后 `.blur()` 防焦点粘滞）。
+  - 优化中日英排版（`:lang(ja)` 优先 `Yu Gothic UI` 与 `word-break: auto-phrase`、`:lang(zh-CN)` 优先 `Microsoft YaHei UI`、`text-wrap: balance`）、`clamp()` 随窗平滑字号、静态前奏点 `· · ·`、150ms 换句轻量过渡（尊重 `prefers-reduced-motion`），并避免每次切句重建曲目 DOM。
+  - 精简 `display/loader.ts` 右下角入口为低不透明度小角标“歌词”（悬停或开窗亮起，保持零启动开销与点击手势同步 `requestWindow()`），保持现有 50 首会话内存缓存不变。
+  - 更新 `README.md` 中的入口按钮文案与悬停译文开关说明。
 - 已验证：
-  - `npm.cmd test` 32/32 离线单元测试全部通过（含新增 `computeNextWakeDelayMs`、`retryAtMs` 及原有 22 首 Singles 基准：网易云已收录 21/21 命中、精确版本 20/21、全量 0/22 错配）。
-  - `npm.cmd run build` 生成 15 个文件到 `dist/`（已确认无 `dist/core/types.js`）；全部 13 个 `.js` 文件通过 `node --check`；`dist/manifest.json` 与 `dist/core/` 全部 7 个运行期 ESM 模块加载通过。
-  - 递归检索 `src/` 全目录确认零引用 `storage.local`、`storage.sync`、`localStorage` 或 `indexedDB`，仅使用 `chrome.storage.session`。
+  - `npm.cmd test` 33/33 离线单元测试与 22 首 Singles 基准全部通过（含新增 `detectLyricsLanguage` 及 `hasTranslation`/`lyricsLang` 断言）。
+  - `npm.cmd run build` 生成 17 个文件到 `dist/`（无 `dist/core/types.js`）；全部 15 个 `.js` 文件通过 `node --check`；`dist/manifest.json` 全部 10 项文件引用存在；`dist/core/`（7 个）与 `dist/display/`（3 个）全部 10 个运行期 ESM 模块在 Node 24 加载通过。
+  - 递归检索 `src/` 确认零引用 `storage.local`、`storage.sync`、`localStorage` 或 `indexedDB`。
 - 未验证：
-  - 四阶段轻量化改造在 Windows Edge 实机的运行表现尚未复测，包括：稳态播放约 30–40s 后 `edge://extensions/` 中 Service Worker 自动休眠、未开 PiP 听歌时零匹配请求且点击按钮后懒加载瞬开 PiP、关闭 PiP 停止监听、PiP DevTools Performance 中播放态唤醒 <=2 次/秒与暂停态 0 唤醒、按曲分键 session 缓存在 SW 重启后命中及 `chrome.storage.local` 为空。
+  - Edge 实机 UI 与交互效果：去双顶栏与 `disallowReturnToOpener: true` 实际表现、悬停浮层与“译”开关响应、日语与中文双语混排字形、不同 Windows DPI 与压扁窗口下的 `clamp()` 排版，以及前期四阶段轻量化的 SW 休眠与 session 缓存复测。
 
 ## 下一步
 
-1. 在 Windows Edge `edge://extensions/` 重新加载最新 `dist/`，按上述未验证清单实机复测；确认满意后即可长期使用，或按需规划 Document PiP 窗口形态定制 / 后期原生 Win32 透明穿透展示层。
+1. 在 Windows Edge `edge://extensions/` 刷新 `dist/` 实机核验优化后的 Document PiP 效果。
+2. 待确认阶段 2“最少偏离纯扩展”纯透明与鼠标穿透方案（方案 2B 系统内置 `csc.exe` + 零托盘 Edge Native Messaging + `D-008` 与 `REQUIREMENTS.md` 更新）后，先做本机最小透明窗口 Spike 实测真实内存与渲染效果，再正式接入 `display/session.ts`。
 
 ## 阻塞项
 

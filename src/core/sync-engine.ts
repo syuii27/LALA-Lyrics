@@ -45,6 +45,8 @@ export type DisplayViewMode =
   | 'unmatched'
   | 'error';
 
+export type LyricsLanguage = 'ja' | 'ko' | 'zh' | 'other';
+
 export interface DisplayViewState {
   mode: DisplayViewMode;
   trackKey: string | null;
@@ -52,6 +54,8 @@ export interface DisplayViewState {
   trackArtist: string;
   isPlaying: boolean;
   resolving: boolean;
+  hasTranslation: boolean;
+  lyricsLang: LyricsLanguage;
   versionWarning: VersionWarning;
   versionDiffMs: number | null;
   isRateLimited: boolean;
@@ -76,6 +80,50 @@ const MUSICKIT_MAX_INTERPOLATION_LEAD_MS = 1500;
 const DEFAULT_MIN_WAKE_DELAY_MS = 20;
 const DEFAULT_MAX_WAKE_DELAY_MS = 1500;
 const TRACK_SWITCH_RECHECK_MS = 120;
+
+const KANA_RE = /[\u3040-\u309F\u30A0-\u30FF\uFF66-\uFF9D]/;
+const HANGUL_RE = /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/;
+const HAN_RE = /[\u4E00-\u9FFF]/;
+const languageCache = new WeakMap<readonly LrcLine[], LyricsLanguage>();
+
+/**
+ * Detect the dominant script of original lyric lines across a whole track so renderers can pick
+ * proper CJK/Japanese/Korean font stacks (preventing Han unification glyph mismatch on Japanese kanji).
+ */
+export function detectLyricsLanguage(lines: readonly LrcLine[]): LyricsLanguage {
+  const cached = languageCache.get(lines);
+  if (cached) {
+    return cached;
+  }
+
+  let hasHangul = false;
+  let hasHan = false;
+  let detected: LyricsLanguage = 'other';
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const text = lines[i].text;
+    if (KANA_RE.test(text)) {
+      detected = 'ja';
+      break;
+    }
+    if (!hasHangul && HANGUL_RE.test(text)) {
+      hasHangul = true;
+    } else if (!hasHan && HAN_RE.test(text)) {
+      hasHan = true;
+    }
+  }
+
+  if (detected === 'other') {
+    if (hasHangul) {
+      detected = 'ko';
+    } else if (hasHan) {
+      detected = 'zh';
+    }
+  }
+
+  languageCache.set(lines, detected);
+  return detected;
+}
 
 /**
  * Estimate current playback position in milliseconds from a monotonic clock anchor.
@@ -269,6 +317,8 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
     trackArtist: track?.artist ?? '',
     isPlaying: track ? isPlaying : false,
     resolving: false,
+    hasTranslation: false,
+    lyricsLang: 'other',
     versionWarning: null,
     versionDiffMs: null,
     isRateLimited: false,
@@ -313,6 +363,8 @@ export function buildDisplayViewState(input: BuildDisplayViewInput): DisplayView
   return {
     ...base,
     mode: 'ready',
+    hasTranslation: Boolean(matchedResolved.hasTranslation),
+    lyricsLang: detectLyricsLanguage(matchedResolved.lines),
     versionWarning: matchedResolved.versionWarning,
     versionDiffMs: matchedResolved.matchedSong?.durDiffMs ?? null,
     frame: computeSyncFrame(matchedResolved.lines, anchor, nowPerfMs, offsetMs),

@@ -49,6 +49,8 @@
       "resources": [
         "core/normalize-snapshot.js",
         "core/sync-engine.js",
+        "display/session.js",
+        "display/pip-renderer.js",
         "display/pip-controller.js"
       ],
       "matches": [

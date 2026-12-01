@@ -5,6 +5,7 @@ import {
   buildDisplayViewState,
   computeNextWakeDelayMs,
   computeSyncFrame,
+  detectLyricsLanguage,
   estimatePlaybackTimeMs,
   findActiveLineIndex,
   reconcileClockAnchor,
@@ -299,6 +300,8 @@ test('buildDisplayViewState covers all boundary states and blocks stale cross-tr
     nowPerfMs: 1000,
   });
   assert.equal(readyWarn.mode, 'ready');
+  assert.equal(readyWarn.hasTranslation, true);
+  assert.equal(readyWarn.lyricsLang, 'ja');
   assert.equal(readyWarn.versionWarning, 'duration_mismatch');
   assert.equal(readyWarn.versionDiffMs, 10_500);
   assert.equal(readyWarn.frame?.currentLine?.text, '朝日に照らされて');
@@ -440,4 +443,39 @@ test('computeNextWakeDelayMs schedules next line boundary while playing and retu
     computeNextWakeDelayMs(instView, playingAnchor, { justSwitchedTrack: true }),
     120
   );
+});
+
+test('detectLyricsLanguage classifies ja, ko, zh, and other across full track lines', () => {
+  // Japanese song whose first line is pure kanji still resolves to ja via kana elsewhere in track
+  assert.equal(
+    detectLyricsLanguage([
+      { timeMs: 1000, text: '永遠約束', translation: '永远的约定' },
+      { timeMs: 3000, text: 'きみに会いたい', translation: '想见你' },
+    ]),
+    'ja'
+  );
+  // Half-width katakana counts as ja
+  assert.equal(
+    detectLyricsLanguage([{ timeMs: 1000, text: 'ｱｲｳｴｵ', translation: null }]),
+    'ja'
+  );
+  // Korean Hangul
+  assert.equal(
+    detectLyricsLanguage([
+      { timeMs: 1000, text: 'Love you', translation: '爱你' },
+      { timeMs: 3000, text: '사랑해', translation: '我爱你' },
+    ]),
+    'ko'
+  );
+  // Pure Chinese (no kana/hangul)
+  assert.equal(
+    detectLyricsLanguage([{ timeMs: 1000, text: '窗外的麻雀在电线杆上多嘴', translation: null }]),
+    'zh'
+  );
+  // Latin / English / empty
+  assert.equal(
+    detectLyricsLanguage([{ timeMs: 1000, text: 'Hello world', translation: '你好世界' }]),
+    'other'
+  );
+  assert.equal(detectLyricsLanguage([]), 'other');
 });
