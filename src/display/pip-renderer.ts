@@ -11,9 +11,9 @@ const PIP_STYLES = `
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #14151a;
-    color: #fafafa;
-    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    background: #1c1c1e;
+    color: rgba(255, 255, 255, 0.94);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
     user-select: none;
     -webkit-font-smoothing: antialiased;
   }
@@ -37,9 +37,9 @@ const PIP_STYLES = `
     padding: 6px 10px 12px 12px;
     background: linear-gradient(
       180deg,
-      rgba(20, 21, 26, 0.94) 0%,
-      rgba(20, 21, 26, 0.78) 62%,
-      rgba(20, 21, 26, 0) 100%
+      rgba(28, 28, 30, 0.94) 0%,
+      rgba(28, 28, 30, 0.78) 62%,
+      rgba(28, 28, 30, 0) 100%
     );
     opacity: 0;
     pointer-events: none;
@@ -53,44 +53,42 @@ const PIP_STYLES = `
   }
   .meta {
     min-width: 0;
-    font-size: 11.5px;
+    font-size: 12px;
     line-height: 1.3;
-    color: #a1a1aa;
+    color: rgba(255, 255, 255, 0.56);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .meta strong {
-    color: #e4e4e7;
+    color: rgba(255, 255, 255, 0.88);
     font-weight: 600;
   }
   .trans-btn {
     flex-shrink: 0;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.06);
-    color: #a1a1aa;
-    height: 21px;
-    min-width: 24px;
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.38);
+    height: 22px;
     padding: 0 7px;
-    border-radius: 999px;
+    border-radius: 6px;
     cursor: pointer;
-    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-    font-size: 11px;
+    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-size: 11.5px;
     font-weight: 500;
-    line-height: 19px;
-    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-  }
-  .trans-btn:hover {
-    background: rgba(255, 255, 255, 0.14);
-    color: #fafafa;
+    line-height: 22px;
+    transition: background 0.14s ease, color 0.14s ease;
   }
   .trans-btn.is-on {
-    border-color: rgba(186, 230, 253, 0.36);
-    background: rgba(56, 189, 248, 0.14);
-    color: #d8eefc;
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.88);
+  }
+  .trans-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
   }
   .trans-btn:focus-visible {
-    outline: 1.5px solid #38bdf8;
+    outline: 1.5px solid rgba(255, 255, 255, 0.55);
     outline-offset: 1px;
   }
   .warn-pill {
@@ -103,9 +101,9 @@ const PIP_STYLES = `
     padding: 2px 7px;
     border-radius: 999px;
     white-space: nowrap;
-    background: rgba(245, 158, 11, 0.16);
-    border: 1px solid rgba(245, 158, 11, 0.48);
-    color: #fcd34d;
+    background: rgba(251, 191, 36, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.38);
+    color: #fde68a;
     transition: opacity 0.14s ease;
   }
   body:hover .warn-pill,
@@ -122,8 +120,8 @@ const PIP_STYLES = `
     line-height: 1.2;
     padding: 1px 6px;
     border-radius: 999px;
-    background: rgba(161, 161, 170, 0.14);
-    color: #a1a1aa;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.52);
     pointer-events: none;
   }
   .stage {
@@ -133,58 +131,59 @@ const PIP_STYLES = `
     justify-content: safe center;
     align-items: center;
     text-align: center;
-    gap: clamp(3px, 2.4vh, 8px);
-    padding: 10px 16px;
+    gap: 8px;
+    padding: 12px 18px;
     min-height: 0;
     overflow: hidden;
     transition: opacity 0.18s ease;
   }
   .stage.is-paused {
-    opacity: 0.64;
+    opacity: 0.62;
   }
   .stage.hide-trans .curr-trans {
     display: none !important;
   }
   :lang(ja) {
-    font-family: "Yu Gothic UI", "Meiryo UI", "Segoe UI", system-ui, sans-serif;
+    font-family: "Yu Gothic", "Meiryo", "Segoe UI", system-ui, sans-serif;
     word-break: auto-phrase;
   }
   :lang(ko) {
     font-family: "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
   }
   :lang(zh-CN) {
-    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
   }
   .line-adj {
     width: 100%;
-    font-size: clamp(11px, min(2.6vw, 6.8vh), 14px);
-    line-height: 1.35;
-    color: #a1a1aa;
+    font-size: clamp(12.5px, 2.8vw, 14.5px);
+    line-height: 1.4;
+    letter-spacing: 0.015em;
+    color: rgba(255, 255, 255, 0.48);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    min-height: 1.35em;
+    min-height: 1.4em;
     flex-shrink: 0;
   }
   .line-prev {
-    opacity: 0.38;
+    opacity: 0.68;
   }
   .line-next {
-    opacity: 0.52;
+    opacity: 0.9;
   }
   .line-current {
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: clamp(2px, 1.5vh, 5px);
-    padding: 1px 0;
+    gap: 6px;
     min-height: 0;
   }
   .curr-orig {
-    font-size: clamp(14.5px, min(4.2vw, 11.2vh), 24px);
-    line-height: 1.32;
+    font-size: clamp(18px, 4.4vw, 24px);
+    line-height: 1.42;
+    letter-spacing: 0.02em;
     font-weight: 600;
-    color: #fafafa;
+    color: rgba(255, 255, 255, 0.95);
     overflow-wrap: break-word;
     text-wrap: balance;
     display: -webkit-box;
@@ -197,13 +196,14 @@ const PIP_STYLES = `
     font-weight: 400;
     letter-spacing: 0.35em;
     text-indent: 0.35em;
-    color: #71717a;
+    color: rgba(255, 255, 255, 0.42);
   }
   .curr-trans {
-    font-size: clamp(12px, min(3.3vw, 8.6vh), 18px);
-    line-height: 1.36;
+    font-size: clamp(14px, 3.3vw, 18px);
+    line-height: 1.45;
+    letter-spacing: 0.02em;
     font-weight: 400;
-    color: #c4d8e8;
+    color: rgba(255, 255, 255, 0.68);
     overflow-wrap: break-word;
     text-wrap: balance;
     display: -webkit-box;
@@ -212,26 +212,26 @@ const PIP_STYLES = `
     overflow: hidden;
   }
   .status-box {
-    font-size: clamp(12.5px, 3.2vw, 14.5px);
-    line-height: 1.45;
-    color: #d4d4d8;
+    font-size: 14px;
+    line-height: 1.5;
+    color: rgba(255, 255, 255, 0.72);
     padding: 0 8px;
   }
   .hidden {
     display: none !important;
   }
-  @media (max-height: 140px) {
+  @media (max-height: 145px) {
     .line-adj {
       display: none !important;
     }
     .stage {
-      padding: 8px 14px;
+      padding: 8px 16px;
     }
     .hover-bar {
       padding: 4px 8px 8px 10px;
     }
     .meta {
-      font-size: 11px;
+      font-size: 11.5px;
     }
   }
   @media (prefers-reduced-motion: reduce) {

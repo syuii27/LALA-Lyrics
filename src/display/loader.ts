@@ -1,7 +1,7 @@
 (() => {
   const HOST_ELEMENT_ID = 'am-lyrics-pip-launcher-host';
-  const PIP_WIDTH = 460;
-  const PIP_HEIGHT = 176;
+  const PIP_WIDTH = 480;
+  const PIP_HEIGHT = 184;
 
   interface DocumentPictureInPictureApi {
     requestWindow: (options?: {
@@ -43,30 +43,31 @@
   launcherStyle.textContent = `
     .launcher {
       position: fixed;
-      right: 16px;
-      bottom: 16px;
+      right: 18px;
+      bottom: 22px;
       z-index: 2147483640;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 6px 11px;
+      gap: 7px;
+      height: 34px;
+      padding: 0 13px;
       border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(20, 21, 26, 0.92);
-      color: #f4f4f5;
-      font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-      font-size: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(32, 32, 36, 0.88);
+      color: rgba(255, 255, 255, 0.88);
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      font-size: 12.5px;
       font-weight: 500;
       cursor: pointer;
-      opacity: 0.48;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+      opacity: 0.62;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
       transition: opacity 0.16s ease, background 0.15s ease, transform 0.15s ease;
     }
     .launcher:hover,
     .launcher:focus-visible,
     .launcher.is-open {
       opacity: 1;
-      background: rgba(32, 33, 42, 0.98);
+      background: rgba(42, 42, 46, 0.96);
     }
     .launcher:hover {
       transform: translateY(-1px);
@@ -75,11 +76,11 @@
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background: #71717a;
+      background: rgba(255, 255, 255, 0.36);
       flex-shrink: 0;
     }
     .dot.active {
-      background: #38bdf8;
+      background: #fa2d48;
     }
   `;
 

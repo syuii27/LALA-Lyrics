@@ -8,29 +8,24 @@
 
 ## 当前状态
 
-已完成纯扩展阶段 1（Document PiP 极简优化与展示会话解耦），33/33 本地离线测试与 17 产物构建校验全部通过；准备在 Edge 实机复测，随后按用户确认推进阶段 2“最少偏离纯扩展”的纯透明与鼠标穿透桌面歌词方案。
+已完成纯扩展阶段 1（Document PiP 极简优化与基于实机截图的视觉微调），33/33 本地离线测试与 17 产物构建校验通过；用户已确认阶段 2 下一步采用方案 2B（系统内置 `csc.exe` + 零托盘 Edge Native Messaging，2A 纯 C++ 作为后续可选省内存替代项）。
 
 ## 最近完成
 
-- 核心语种判定（`src/core/sync-engine.ts`、`tests/sync-engine.test.ts`）：
-  - 新增纯函数 `detectLyricsLanguage`（按整曲原文自动判定 `ja` / `ko` / `zh` / `other`，并用 `WeakMap` 按歌词数组引用缓存），在 `DisplayViewState` 暴露 `hasTranslation` 与 `lyricsLang`，避免日语汉字按中文字形渲染并为后续原生透明层复用语种信息。
-- 展示层解耦与 Document PiP 极简优化（`src/display/`、`src/manifest.json`）：
-  - 将原 `pip-controller.ts` 拆为与展示形态无关的 `display/session.ts`（时钟锚点、事件驱动按句调度、SW 同步、冷却重试）与 `display/pip-renderer.ts`（纯 Document PiP 渲染器），`pip-controller.ts` 收敛为轻薄胶水入口；同步补齐 `manifest.json` 的 `web_accessible_resources`。
-  - 去掉 PiP 窗口内部重复顶栏与多余 `×` 按钮，打开时渐进传入 `disallowReturnToOpener: true`（保留浏览器记忆尺寸位置）；常态仅显示纯净歌词（`version_warning` 版本差保持极细常驻角标满足 `D-007`），鼠标悬停淡入歌名与单个“译”开关（无译文自动隐藏，点击后 `.blur()` 防焦点粘滞）。
-  - 优化中日英排版（`:lang(ja)` 优先 `Yu Gothic UI` 与 `word-break: auto-phrase`、`:lang(zh-CN)` 优先 `Microsoft YaHei UI`、`text-wrap: balance`）、`clamp()` 随窗平滑字号、静态前奏点 `· · ·`、150ms 换句轻量过渡（尊重 `prefers-reduced-motion`），并避免每次切句重建曲目 DOM。
-  - 精简 `display/loader.ts` 右下角入口为低不透明度小角标“歌词”（悬停或开窗亮起，保持零启动开销与点击手势同步 `requestWindow()`），保持现有 50 首会话内存缓存不变。
-  - 更新 `README.md` 中的入口按钮文案与悬停译文开关说明。
+- 基于 Edge 实机截图完成 Document PiP 与入口按钮视觉微调（`src/display/loader.ts`、`src/display/pip-renderer.ts`）：
+  - 页面右下角入口按钮微调至 `height: 34px; bottom: 22px; right: 18px`，底色对齐 Apple Music 底部悬浮播放条中性深灰，激活态状态点改为 Apple Music 暖红 `#fa2d48`。
+  - 修复短窗口下 `11.2vh` 压扁字号以及 `Yu Gothic UI` 窄体字距过挤的问题：日文字体改为标准宽度的 `Yu Gothic` / `Meiryo`，字号改按宽度自然缩放（`clamp(18px, 4.4vw, 24px)` / `clamp(14px, 3.3vw, 18px)`），行距与句间距简化为固定自然值（`line-height: 1.42–1.45`、`gap: 6px`、`letter-spacing: 0.02em`）。
+  - 统一为 Apple Music 中性暗色单色层级（`#1c1c1e` 与 Edge 暗色 PiP 标题栏自然衔接，原文 95% 白、译文 68% 白，去掉突兀浅蓝）；“译”按钮改为无边框极简浅底切换块。
 - 已验证：
-  - `npm.cmd test` 33/33 离线单元测试与 22 首 Singles 基准全部通过（含新增 `detectLyricsLanguage` 及 `hasTranslation`/`lyricsLang` 断言）。
-  - `npm.cmd run build` 生成 17 个文件到 `dist/`（无 `dist/core/types.js`）；全部 15 个 `.js` 文件通过 `node --check`；`dist/manifest.json` 全部 10 项文件引用存在；`dist/core/`（7 个）与 `dist/display/`（3 个）全部 10 个运行期 ESM 模块在 Node 24 加载通过。
-  - 递归检索 `src/` 确认零引用 `storage.local`、`storage.sync`、`localStorage` 或 `indexedDB`。
+  - `npm.cmd test`：33/33 离线测试全部通过。
+  - `npm.cmd run build`：构建 17 个文件到 `dist/`；`dist/display/loader.js` 与 `dist/display/pip-renderer.js` 通过 `node --check`。
 - 未验证：
-  - Edge 实机 UI 与交互效果：去双顶栏与 `disallowReturnToOpener: true` 实际表现、悬停浮层与“译”开关响应、日语与中文双语混排字形、不同 Windows DPI 与压扁窗口下的 `clamp()` 排版，以及前期四阶段轻量化的 SW 休眠与 session 缓存复测。
+  - 本次视觉微调在 Edge 实机上的观感（按钮与底部播放条比例、日语/中文实机字号与间距、无边框“译”按钮效果）待用户刷新 `dist/` 复核。
 
 ## 下一步
 
-1. 在 Windows Edge `edge://extensions/` 刷新 `dist/` 实机核验优化后的 Document PiP 效果。
-2. 待确认阶段 2“最少偏离纯扩展”纯透明与鼠标穿透方案（方案 2B 系统内置 `csc.exe` + 零托盘 Edge Native Messaging + `D-008` 与 `REQUIREMENTS.md` 更新）后，先做本机最小透明窗口 Spike 实测真实内存与渲染效果，再正式接入 `display/session.ts`。
+1. 用户在 Edge 刷新 `dist/` 复核本次 Document PiP 观感。
+2. 正式启动阶段 2（方案 2B）：先更新 `REQUIREMENTS.md` 与 `DECISIONS.md`（新增 `D-008`），随后在本机做最小纯透明双语窗口 Spike（系统内置 `csc.exe` + `UpdateLayeredWindow` + GDI+ `DrawString` 1-pass 蒙版描边），实测真实内存、CPU 与纯白/纯黑背景可读性后再接入零托盘 Native Messaging 与 `display/session.ts`。
 
 ## 阻塞项
 
