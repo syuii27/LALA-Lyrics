@@ -29,8 +29,8 @@
 仅需 Node.js 24+（零外部 npm 依赖，无需 `npm install`）：
 
 ```powershell
-git clone https://github.com/syuii27/lala-lyrics.git
-cd lala-lyrics
+git clone https://github.com/syuii27/LALA-Lyrics.git
+cd LALA-Lyrics
 npm.cmd run build
 ```
 
@@ -67,6 +67,7 @@ npm.cmd run package  # 在 tmp/ 生成免 Node.js 的 Release 分发 zip
 - 功能范围与验收标准见 [REQUIREMENTS.md](REQUIREMENTS.md)
 - 架构取舍与设计决策见 [DECISIONS.md](DECISIONS.md)
 
-## 免责声明
+## 声明
 
-本项目为非官方个人开源工具，与 Apple Inc. 及网易云音乐无任何隶属或合作关系。歌词文本版权归原版权方及对应平台所有，本项目仅限个人学习与本地使用。
+- 本项目为非官方开源工具，与 Apple Inc. 及网易云音乐无隶属关系；歌词版权归原版权方及对应平台所有，仅限学习与个人使用。
+- 本项目由 Gemini 4 Neon 在单个对话内完成。
