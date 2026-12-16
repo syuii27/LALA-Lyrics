@@ -18,7 +18,6 @@ namespace AmLyricsNativeOverlay
         public string Orig = "";
         public string Trans = "";
         public string Status = "";
-        public string Warn = "";
         public string Lang = "other";
         public bool Paused = false;
         public bool ShowTrans = true;
@@ -530,7 +529,6 @@ namespace AmLyricsNativeOverlay
         private readonly Dictionary<string, Font> _fontCache = new Dictionary<string, Font>(StringComparer.Ordinal);
         private StringFormat _centerFmt;
         private StringFormat _measureFmt;
-        private StringFormat _warnFmt;
         private byte[] _cachedUnlockedPlate;
         private int _cachedPlateDpi;
         private int _cachedPlateW;
@@ -641,10 +639,6 @@ namespace AmLyricsNativeOverlay
 
             _measureFmt = new StringFormat(StringFormat.GenericTypographic);
             _measureFmt.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
-
-            _warnFmt = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.NoClip);
-            _warnFmt.Alignment = StringAlignment.Far;
-            _warnFmt.LineAlignment = StringAlignment.Near;
         }
 
         private static void EnablePerMonitorDpiV2()
@@ -1035,7 +1029,6 @@ namespace AmLyricsNativeOverlay
                     _state.Orig = FlatJson.GetString(msg, "orig", "");
                     _state.Trans = FlatJson.GetString(msg, "trans", "");
                     _state.Status = FlatJson.GetString(msg, "status", "");
-                    _state.Warn = FlatJson.GetString(msg, "warn", "");
                     _state.Lang = FlatJson.GetString(msg, "lang", "other");
                     _state.Paused = FlatJson.GetBool(msg, "paused", false);
                     _state.ShowTrans = FlatJson.GetBool(msg, "showTrans", _state.ShowTrans);
@@ -1372,9 +1365,6 @@ namespace AmLyricsNativeOverlay
                 }
 
                 int splitY = h;
-                bool hasWarn = !string.IsNullOrEmpty(_state.Warn) && !_state.Unlocked;
-                int warnStartX = w;
-                int warnEndY = 0;
                 float pillTopY = 0;
                 float pillBotY = 0;
                 bool isSingleLine = true;
@@ -1426,21 +1416,11 @@ namespace AmLyricsNativeOverlay
                             DrawCenteredVisualLine(g, line1, f1, padX, contentW, centerY);
                         }
                     }
-
-                    if (hasWarn)
-                    {
-                        float warnPx = 11.5f * scale;
-                        warnEndY = ScalePx(20);
-                        warnStartX = w - ScalePx(180);
-                        Font fw = GetCachedFont("Microsoft YaHei", warnPx, FontStyle.Regular);
-                        g.DrawString(_state.Warn, fw, Brushes.White, new RectangleF(warnStartX, ScalePx(3), w - warnStartX - ScalePx(12), warnEndY), _warnFmt);
-                    }
                 }
 
-                // Step 2: Extract alpha mask + bounding box (overall and lyric-only excluding top-right warning).
+                // Step 2: Extract alpha mask + bounding box.
                 int minY = h, maxY = -1;
                 int minX = w, maxX = -1;
-                int lyricMinX = w, lyricMaxX = -1;
 
                 BitmapData bd = _maskBitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
                 try
@@ -1461,11 +1441,6 @@ namespace AmLyricsNativeOverlay
                                 any = true;
                                 if (x < minX) minX = x;
                                 if (x > maxX) maxX = x;
-                                if (!(hasWarn && y < warnEndY && x >= warnStartX))
-                                {
-                                    if (x < lyricMinX) lyricMinX = x;
-                                    if (x > lyricMaxX) lyricMaxX = x;
-                                }
                             }
                         }
                         if (any)
@@ -1512,105 +1487,92 @@ namespace AmLyricsNativeOverlay
                         Color rimTop = Color.FromArgb(rimTopA, 255, 255, 255);
                         Color rimBot = Color.FromArgb(rimBotA, 255, 255, 255);
 
-                        if (lyricMaxX >= lyricMinX)
+                        int padPillX = ScalePx(28);
+                        int sideMargin = ScalePx(24);
+                        float halfSpan = Math.Max(w * 0.5f - minX, maxX - w * 0.5f);
+                        int desiredW = (int)Math.Ceiling(halfSpan * 2.0f) + padPillX * 2;
+                        int minPillW = Math.Min(w - sideMargin, ScalePx(190));
+                        int maxPillW = Math.Max(minPillW, w - sideMargin);
+                        int pillW = Clamp(desiredW, minPillW, maxPillW);
+                        int pillX = (w - pillW) / 2;
+                        int topPx = Clamp((int)Math.Floor(pillTopY), ScalePx(8), h - ScalePx(20));
+                        int botPx = Clamp((int)Math.Ceiling(pillBotY), topPx + ScalePx(14), h - ScalePx(12));
+                        int pillH = botPx - topPx;
+                        int pillR = isSingleLine ? Math.Max(8, pillH / 2) : Math.Min(ScalePx(22), pillH / 2);
+                        var pillRc = new Rectangle(pillX, topPx, pillW, pillH);
+
+                        // Pass 1: Render rounded pill mask into _dibWrapBitmap, keep exact mask in _contactBuf,
+                        // blur into _ambientBuf for a pure outer elevation shadow (exact 85% interior alpha, zero seam).
+                        int shAmbientR = Math.Max(2, (int)Math.Round(4.5f * scale));
+                        int shAmbientOffY = Math.Max(2, (int)Math.Round(3.5f * scale));
+                        int shPad = shAmbientR * 2 + shAmbientOffY + 2;
+                        int sx0 = Math.Max(0, pillX - shPad);
+                        int sx1 = Math.Min(w - 1, pillX + pillW + shPad);
+                        int sy0 = Math.Max(0, topPx - shPad);
+                        int sy1 = Math.Min(h - 1, botPx + shPad);
+
+                        using (Graphics mg = Graphics.FromImage(_dibWrapBitmap))
+                        using (GraphicsPath maskPath = CreateRoundRect(pillRc, pillR))
                         {
-                            int padPillX = ScalePx(28);
-                            int sideMargin = ScalePx(24);
-                            float halfSpan = Math.Max(w * 0.5f - lyricMinX, lyricMaxX - w * 0.5f);
-                            int desiredW = (int)Math.Ceiling(halfSpan * 2.0f) + padPillX * 2;
-                            int minPillW = Math.Min(w - sideMargin, ScalePx(190));
-                            int maxPillW = Math.Max(minPillW, w - sideMargin);
-                            int pillW = Clamp(desiredW, minPillW, maxPillW);
-                            int pillX = (w - pillW) / 2;
-                            int topPx = Clamp((int)Math.Floor(pillTopY), ScalePx(8), h - ScalePx(20));
-                            int botPx = Clamp((int)Math.Ceiling(pillBotY), topPx + ScalePx(14), h - ScalePx(12));
-                            int pillH = botPx - topPx;
-                            int pillR = isSingleLine ? Math.Max(8, pillH / 2) : Math.Min(ScalePx(22), pillH / 2);
-                            var pillRc = new Rectangle(pillX, topPx, pillW, pillH);
+                            mg.SmoothingMode = SmoothingMode.HighQuality;
+                            mg.FillPath(Brushes.White, maskPath);
+                        }
 
-                            // Pass 1: Render rounded pill mask into _dibWrapBitmap, keep exact mask in _contactBuf,
-                            // blur into _ambientBuf for a pure outer elevation shadow (exact 85% interior alpha, zero seam).
-                            int shAmbientR = Math.Max(2, (int)Math.Round(4.5f * scale));
-                            int shAmbientOffY = Math.Max(2, (int)Math.Round(3.5f * scale));
-                            int shPad = shAmbientR * 2 + shAmbientOffY + 2;
-                            int sx0 = Math.Max(0, pillX - shPad);
-                            int sx1 = Math.Min(w - 1, pillX + pillW + shPad);
-                            int sy0 = Math.Max(0, topPx - shPad);
-                            int sy1 = Math.Min(h - 1, botPx + shPad);
-
-                            using (Graphics mg = Graphics.FromImage(_dibWrapBitmap))
-                            using (GraphicsPath maskPath = CreateRoundRect(pillRc, pillR))
+                        for (int y = sy0; y <= sy1; y++)
+                        {
+                            int rowOff = y * w;
+                            for (int x = sx0; x <= sx1; x++)
                             {
-                                mg.SmoothingMode = SmoothingMode.HighQuality;
-                                mg.FillPath(Brushes.White, maskPath);
+                                int idx = (rowOff + x) * 4;
+                                _contactBuf[rowOff + x] = dstBase[idx + 3];
+                                *(uint*)(dstBase + idx) = 0;
                             }
+                        }
 
-                            for (int y = sy0; y <= sy1; y++)
+                        BoxBlurRegion(_contactBuf, _blurTmpBuf, _ambientBuf, w, sx0, sx1, sy0, sy1, shAmbientR);
+                        BoxBlurRegion(_ambientBuf, _blurTmpBuf, _ambientBuf, w, sx0, sx1, sy0, sy1, shAmbientR);
+
+                        for (int y = sy0; y <= sy1; y++)
+                        {
+                            int rowOff = y * w;
+                            int amSrcY = y - shAmbientOffY;
+                            if (amSrcY < sy0 || amSrcY > sy1) continue;
+                            int amRowOff = amSrcY * w;
+                            for (int x = sx0; x <= sx1; x++)
                             {
-                                int rowOff = y * w;
-                                for (int x = sx0; x <= sx1; x++)
+                                byte mask = _contactBuf[rowOff + x];
+                                if (mask == 255) continue;
+                                byte am = _ambientBuf[amRowOff + x];
+                                if (am == 0) continue;
+                                float outer = 1.0f - (mask / 255.0f);
+                                float a = (am / 255.0f) * 0.44f * fgDim * outer;
+                                byte outA = (byte)Clamp((int)Math.Round(a * 255.0f), 0, 255);
+                                if (outA > 0)
                                 {
                                     int idx = (rowOff + x) * 4;
-                                    _contactBuf[rowOff + x] = dstBase[idx + 3];
-                                    *(uint*)(dstBase + idx) = 0;
+                                    dstBase[idx] = 0;
+                                    dstBase[idx + 1] = 0;
+                                    dstBase[idx + 2] = 0;
+                                    dstBase[idx + 3] = outA;
                                 }
                             }
+                        }
 
-                            BoxBlurRegion(_contactBuf, _blurTmpBuf, _ambientBuf, w, sx0, sx1, sy0, sy1, shAmbientR);
-                            BoxBlurRegion(_ambientBuf, _blurTmpBuf, _ambientBuf, w, sx0, sx1, sy0, sy1, shAmbientR);
-
-                            for (int y = sy0; y <= sy1; y++)
-                            {
-                                int rowOff = y * w;
-                                int amSrcY = y - shAmbientOffY;
-                                if (amSrcY < sy0 || amSrcY > sy1) continue;
-                                int amRowOff = amSrcY * w;
-                                for (int x = sx0; x <= sx1; x++)
-                                {
-                                    byte mask = _contactBuf[rowOff + x];
-                                    if (mask == 255) continue;
-                                    byte am = _ambientBuf[amRowOff + x];
-                                    if (am == 0) continue;
-                                    float outer = 1.0f - (mask / 255.0f);
-                                    float a = (am / 255.0f) * 0.44f * fgDim * outer;
-                                    byte outA = (byte)Clamp((int)Math.Round(a * 255.0f), 0, 255);
-                                    if (outA > 0)
-                                    {
-                                        int idx = (rowOff + x) * 4;
-                                        dstBase[idx] = 0;
-                                        dstBase[idx + 1] = 0;
-                                        dstBase[idx + 2] = 0;
-                                        dstBase[idx + 3] = outA;
-                                    }
-                                }
-                            }
-
-                            // Pass 2: Matte vertical gradient fill + top-bright 1px gradient hairline rim over the shadow.
-                            var gradBounds = new Rectangle(pillX, topPx - 1, pillW, pillH + 2);
-                            var rimRc = new Rectangle(pillX, topPx, Math.Max(2, pillW - 1), Math.Max(2, pillH - 1));
-                            using (Graphics bg = Graphics.FromImage(_dibWrapBitmap))
-                            using (GraphicsPath fillPath = CreateRoundRect(pillRc, pillR))
-                            using (GraphicsPath rimPath = CreateRoundRect(rimRc, pillR))
-                            using (var bodyBrush = new LinearGradientBrush(gradBounds, bodyTop, bodyBot, LinearGradientMode.Vertical))
-                            using (var rimBrush = new LinearGradientBrush(gradBounds, rimTop, rimBot, LinearGradientMode.Vertical))
-                            using (var rimPen = new Pen(rimBrush, Math.Max(1.0f, 1.0f * scale)))
-                            {
-                                bodyBrush.WrapMode = WrapMode.TileFlipXY;
-                                rimBrush.WrapMode = WrapMode.TileFlipXY;
-                                bg.SmoothingMode = SmoothingMode.HighQuality;
-                                bg.FillPath(bodyBrush, fillPath);
-                                bg.DrawPath(rimPen, rimPath);
-
-                                if (hasWarn)
-                                {
-                                    var warnRc = new Rectangle(warnStartX, ScalePx(1), w - warnStartX - ScalePx(6), warnEndY);
-                                    using (GraphicsPath wp = CreateRoundRect(warnRc, warnRc.Height / 2))
-                                    {
-                                        bg.FillPath(bodyBrush, wp);
-                                        bg.DrawPath(rimPen, wp);
-                                    }
-                                }
-                            }
+                        // Pass 2: Matte vertical gradient fill + top-bright 1px gradient hairline rim over the shadow.
+                        var gradBounds = new Rectangle(pillX, topPx - 1, pillW, pillH + 2);
+                        var rimRc = new Rectangle(pillX, topPx, Math.Max(2, pillW - 1), Math.Max(2, pillH - 1));
+                        using (Graphics bg = Graphics.FromImage(_dibWrapBitmap))
+                        using (GraphicsPath fillPath = CreateRoundRect(pillRc, pillR))
+                        using (GraphicsPath rimPath = CreateRoundRect(rimRc, pillR))
+                        using (var bodyBrush = new LinearGradientBrush(gradBounds, bodyTop, bodyBot, LinearGradientMode.Vertical))
+                        using (var rimBrush = new LinearGradientBrush(gradBounds, rimTop, rimBot, LinearGradientMode.Vertical))
+                        using (var rimPen = new Pen(rimBrush, Math.Max(1.0f, 1.0f * scale)))
+                        {
+                            bodyBrush.WrapMode = WrapMode.TileFlipXY;
+                            rimBrush.WrapMode = WrapMode.TileFlipXY;
+                            bg.SmoothingMode = SmoothingMode.HighQuality;
+                            bg.FillPath(bodyBrush, fillPath);
+                            bg.DrawPath(rimPen, rimPath);
                         }
 
                         // Composite crisp foreground text directly over the capsule (no blur passes needed).
@@ -1653,15 +1615,11 @@ namespace AmLyricsNativeOverlay
                                 float dstR = dstBase[idx + 2];
                                 float dstA = dstBase[idx + 3] / 255.0f;
 
-                                bool isWarnPx = hasWarn && y < warnEndY && x >= warnStartX;
-                                byte pxR = isWarnPx ? (byte)253 : fgR;
-                                byte pxG = isWarnPx ? (byte)230 : fgG;
-                                byte pxB = isWarnPx ? (byte)138 : fgB;
                                 float a = (_gammaLut[faRaw] / 255.0f) * fgBaseOpacity * fgDim;
                                 float inv = 1.0f - a;
-                                dstB = pxB * a + dstB * inv;
-                                dstG = pxG * a + dstG * inv;
-                                dstR = pxR * a + dstR * inv;
+                                dstB = fgB * a + dstB * inv;
+                                dstG = fgG * a + dstG * inv;
+                                dstR = fgR * a + dstR * inv;
                                 dstA = a + dstA * inv;
 
                                 byte outA = (byte)Clamp((int)Math.Round(dstA * 255.0f), 0, 255);
@@ -1742,15 +1700,11 @@ namespace AmLyricsNativeOverlay
 
                                 if (faRaw > 0)
                                 {
-                                    bool isWarnPx = hasWarn && y < warnEndY && x >= warnStartX;
-                                    byte pxR = isWarnPx ? (byte)253 : fgR;
-                                    byte pxG = isWarnPx ? (byte)230 : fgG;
-                                    byte pxB = isWarnPx ? (byte)138 : fgB;
                                     float a = (_gammaLut[faRaw] / 255.0f) * fgBaseOpacity * fgDim;
                                     float inv = 1.0f - a;
-                                    dstB = pxB * a + dstB * inv;
-                                    dstG = pxG * a + dstG * inv;
-                                    dstR = pxR * a + dstR * inv;
+                                    dstB = fgB * a + dstB * inv;
+                                    dstG = fgG * a + dstG * inv;
+                                    dstR = fgR * a + dstR * inv;
                                     dstA = a + dstA * inv;
                                 }
 
@@ -1975,7 +1929,6 @@ namespace AmLyricsNativeOverlay
             ClearFontCache();
             if (_centerFmt != null) { _centerFmt.Dispose(); _centerFmt = null; }
             if (_measureFmt != null) { _measureFmt.Dispose(); _measureFmt = null; }
-            if (_warnFmt != null) { _warnFmt.Dispose(); _warnFmt = null; }
         }
     }
 

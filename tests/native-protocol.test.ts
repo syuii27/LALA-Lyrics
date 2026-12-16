@@ -6,7 +6,7 @@ import {
   NATIVE_HOST_NAME,
 } from '../src/core/native-protocol.ts';
 import type { DisplayViewState } from '../src/core/sync-engine.ts';
-import { formatDiffSec, formatStatusMessage } from '../src/display/status-text.ts';
+import { formatStatusMessage } from '../src/display/status-text.ts';
 
 function makeView(overrides: Partial<DisplayViewState> = {}): DisplayViewState {
   return {
@@ -33,13 +33,12 @@ function makeView(overrides: Partial<DisplayViewState> = {}): DisplayViewState {
   };
 }
 
-test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready frames cleanly', () => {
+test('buildNativeOverlayFrame serializes ready, intro, and non-ready frames cleanly', () => {
   assert.equal(NATIVE_HOST_NAME, 'com.amlyrics.desktop_overlay');
 
   const ready = buildNativeOverlayFrame(makeView(), {
     showTrans: true,
     statusText: 'ignored',
-    warnText: 'ignored',
     initPos: { x: 420.4, y: 880.6 },
   });
   assert.deepEqual(ready, {
@@ -48,7 +47,6 @@ test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready fr
     orig: '朝日に照らされて',
     trans: '被朝阳照耀着',
     status: '',
-    warn: '',
     lang: 'ja',
     paused: false,
     showTrans: true,
@@ -60,8 +58,6 @@ test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready fr
   // Intro frame (currentLine === null) emits empty orig/trans so native host shows subtle dots
   const intro = buildNativeOverlayFrame(
     makeView({
-      versionWarning: 'duration_mismatch',
-      versionDiffMs: 10500,
       isPlaying: false,
       frame: {
         positionMs: 1000,
@@ -71,11 +67,10 @@ test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready fr
         nextLine: { timeMs: 4123, text: '目を覚ませば', translation: '醒来之后' },
       },
     }),
-    { showTrans: false, statusText: '', warnText: '版本差 Δ10.5s' }
+    { showTrans: false, statusText: '' }
   );
   assert.equal(intro.orig, '');
   assert.equal(intro.trans, '');
-  assert.equal(intro.warn, '版本差 Δ10.5s');
   assert.equal(intro.paused, true);
   assert.equal(intro.showTrans, false);
   assert.equal('x' in intro, false);
@@ -83,7 +78,7 @@ test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready fr
   // Non-ready state clears lyrics and exposes status text
   const unmatched = buildNativeOverlayFrame(
     makeView({ mode: 'unmatched', frame: null, hasTranslation: false, lyricsLang: 'other' }),
-    { showTrans: true, statusText: 'Unmatched', warnText: '' }
+    { showTrans: true, statusText: 'Unmatched' }
   );
   assert.equal(unmatched.mode, 'unmatched');
   assert.equal(unmatched.orig, '');
@@ -94,7 +89,7 @@ test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready fr
   // Defensive case: mode='ready' with frame=null degrades cleanly to 'loading' rather than emitting broken ready frame
   const readyWithoutFrame = buildNativeOverlayFrame(
     makeView({ mode: 'ready', frame: null }),
-    { showTrans: true, statusText: 'Loading', warnText: '' }
+    { showTrans: true, statusText: 'Loading' }
   );
   assert.equal(readyWithoutFrame.mode, 'loading');
   assert.equal(readyWithoutFrame.status, 'Loading');
@@ -104,12 +99,10 @@ test('areNativeFramesEqual suppresses duplicate frames and detects every visual 
   const base = buildNativeOverlayFrame(makeView(), {
     showTrans: true,
     statusText: '',
-    warnText: '',
   });
   const same = buildNativeOverlayFrame(makeView(), {
     showTrans: true,
     statusText: '',
-    warnText: '',
   });
   assert.equal(areNativeFramesEqual(base, same), true);
   assert.equal(areNativeFramesEqual(base, null), false);
@@ -118,23 +111,17 @@ test('areNativeFramesEqual suppresses duplicate frames and detects every visual 
   assert.equal(areNativeFramesEqual(base, { ...same, paused: true }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, showTrans: false }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, showBackdrop: true }), false);
-  assert.equal(areNativeFramesEqual(base, { ...same, warn: 'diff' }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, x: 10, y: 20 }), false);
 
   const withBackdrop = buildNativeOverlayFrame(makeView(), {
     showTrans: true,
     showBackdrop: true,
     statusText: '',
-    warnText: '',
   });
   assert.equal(withBackdrop.showBackdrop, true);
 });
 
-test('status-text formats version diff and all display status modes consistently', () => {
-  assert.equal(formatDiffSec(12345), '版本差 Δ12.3s');
-  assert.equal(formatDiffSec(null), '版本差异');
-  assert.equal(formatDiffSec(Number.NaN), '版本差异');
-
+test('status-text formats all display status modes consistently', () => {
   assert.equal(formatStatusMessage(makeView({ mode: 'ready' })), '');
   assert.match(formatStatusMessage(makeView({ mode: 'idle' })), /无播放曲目/);
   assert.match(formatStatusMessage(makeView({ mode: 'loading', resolving: true })), /自动匹配/);

@@ -9,7 +9,7 @@ import type {
 import type { DisplayViewState, LyricsRenderer } from '../core/sync-engine.ts';
 import { createDisplaySession } from './session.ts';
 import type { DisplaySessionHandle } from './session.ts';
-import { formatDiffSec, formatStatusMessage } from './status-text.ts';
+import { formatStatusMessage } from './status-text.ts';
 
 export interface NativeOverlayStatus {
   unlocked: boolean;
@@ -239,7 +239,6 @@ export async function openNativeOverlaySession(
         showTrans,
         showBackdrop,
         statusText: formatStatusMessage(view),
-        warnText: view.versionWarning ? formatDiffSec(view.versionDiffMs) : '',
         initPos: pendingInitPos,
       });
       if (areNativeFramesEqual(frame, lastFrame)) {

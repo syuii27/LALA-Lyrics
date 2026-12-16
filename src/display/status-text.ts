@@ -1,10 +1,5 @@
 import type { DisplayViewState } from '../core/sync-engine.ts';
 
-export function formatDiffSec(diffMs: number | null): string {
-  if (diffMs === null || !Number.isFinite(diffMs)) return '版本差异';
-  return `版本差 Δ${(diffMs / 1000).toFixed(1)}s`;
-}
-
 export function formatStatusMessage(view: DisplayViewState): string {
   if (view.mode === 'idle') {
     return '当前无播放曲目，请在 Apple Music 网页版播放歌曲';

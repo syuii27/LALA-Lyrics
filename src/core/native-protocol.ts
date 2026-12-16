@@ -13,7 +13,6 @@ export interface NativeOverlayFrameMessage {
   orig: string;
   trans: string;
   status: string;
-  warn: string;
   lang: LyricsLanguage;
   paused: boolean;
   showTrans: boolean;
@@ -26,7 +25,6 @@ export interface BuildNativeFrameOptions {
   showTrans: boolean;
   showBackdrop?: boolean;
   statusText: string;
-  warnText: string;
   initPos?: NativeOverlayPosition | null;
 }
 
@@ -47,7 +45,6 @@ export function buildNativeOverlayFrame(
     orig: isReady ? (currLine ? currLine.text : '') : '',
     trans: isReady && currLine?.translation ? currLine.translation : '',
     status: isReady ? '' : options.statusText,
-    warn: view.versionWarning ? options.warnText : '',
     lang: isReady ? view.lyricsLang : 'other',
     paused: view.mode !== 'idle' && !view.isPlaying,
     showTrans: options.showTrans,
@@ -80,7 +77,6 @@ export function areNativeFramesEqual(
     a.orig === b.orig &&
     a.trans === b.trans &&
     a.status === b.status &&
-    a.warn === b.warn &&
     a.lang === b.lang &&
     a.paused === b.paused &&
     a.showTrans === b.showTrans &&

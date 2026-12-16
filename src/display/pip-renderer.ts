@@ -1,5 +1,5 @@
 import type { DisplayViewState, LyricsLanguage, LyricsRenderer } from '../core/sync-engine.ts';
-import { formatDiffSec, formatStatusMessage } from './status-text.ts';
+import { formatStatusMessage } from './status-text.ts';
 
 const PIP_STYLES = `
   * {
@@ -89,26 +89,6 @@ const PIP_STYLES = `
   .trans-btn:focus-visible {
     outline: 1.5px solid rgba(52, 170, 220, 0.7);
     outline-offset: 1px;
-  }
-  .warn-pill {
-    position: absolute;
-    top: 6px;
-    right: 8px;
-    z-index: 2;
-    font-size: 10.5px;
-    line-height: 1.2;
-    padding: 2px 7px;
-    border-radius: 999px;
-    white-space: nowrap;
-    background: rgba(251, 191, 36, 0.14);
-    border: 1px solid rgba(251, 191, 36, 0.38);
-    color: #fde68a;
-    transition: opacity 0.14s ease;
-  }
-  .shell.is-hovered .warn-pill,
-  .shell:has(.trans-btn:focus-visible) .warn-pill {
-    opacity: 0;
-    pointer-events: none;
   }
   .paused-pill {
     position: absolute;
@@ -202,7 +182,6 @@ const PIP_STYLES = `
   }
   @media (prefers-reduced-motion: reduce) {
     .hover-bar,
-    .warn-pill,
     .stage,
     .trans-btn {
       transition: none !important;
@@ -246,9 +225,6 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
 
   hoverBar.append(metaEl, transBtn);
 
-  const warnPill = doc.createElement('span');
-  warnPill.className = 'warn-pill hidden';
-
   const pausedPill = doc.createElement('span');
   pausedPill.className = 'paused-pill hidden';
   pausedPill.textContent = '已暂停';
@@ -272,7 +248,7 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
   statusEl.className = 'status-box hidden';
 
   stage.append(currentWrap, statusEl);
-  shell.append(hoverBar, warnPill, pausedPill, stage);
+  shell.append(hoverBar, pausedPill, stage);
   doc.body.appendChild(shell);
 
   const HOVER_AUTO_HIDE_MS = 2200;
@@ -367,8 +343,6 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
         view.isPlaying === prevView.isPlaying &&
         view.hasTranslation === prevView.hasTranslation &&
         view.lyricsLang === prevView.lyricsLang &&
-        view.versionWarning === prevView.versionWarning &&
-        view.versionDiffMs === prevView.versionDiffMs &&
         statusText === prevStatusText &&
         currLine === prevLine
       ) {
@@ -406,15 +380,6 @@ export function createDocumentPipRenderer(pipWindow: Window): LyricsRenderer {
 
       if (langChanged) {
         currOrigEl.lang = HTML_LANG_MAP[view.lyricsLang];
-      }
-
-      if (view.versionWarning) {
-        warnPill.textContent = formatDiffSec(view.versionDiffMs);
-        warnPill.title = '网易云命中同歌异版本，可能存在前奏或尾奏时长差';
-        warnPill.classList.remove('hidden');
-      } else {
-        warnPill.textContent = '';
-        warnPill.classList.add('hidden');
       }
 
       const showTransBtn = view.mode === 'ready' && view.hasTranslation;
