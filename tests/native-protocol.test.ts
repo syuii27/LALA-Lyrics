@@ -52,6 +52,7 @@ test('buildNativeOverlayFrame serializes ready, intro, warning, and non-ready fr
     lang: 'ja',
     paused: false,
     showTrans: true,
+    showBackdrop: false,
     x: 420,
     y: 881,
   });
@@ -116,8 +117,17 @@ test('areNativeFramesEqual suppresses duplicate frames and detects every visual 
   assert.equal(areNativeFramesEqual(base, { ...same, trans: '' }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, paused: true }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, showTrans: false }), false);
+  assert.equal(areNativeFramesEqual(base, { ...same, showBackdrop: true }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, warn: 'diff' }), false);
   assert.equal(areNativeFramesEqual(base, { ...same, x: 10, y: 20 }), false);
+
+  const withBackdrop = buildNativeOverlayFrame(makeView(), {
+    showTrans: true,
+    showBackdrop: true,
+    statusText: '',
+    warnText: '',
+  });
+  assert.equal(withBackdrop.showBackdrop, true);
 });
 
 test('status-text formats version diff and all display status modes consistently', () => {

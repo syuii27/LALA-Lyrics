@@ -20,10 +20,17 @@
     close: () => void;
     toggleUnlock: () => void;
     toggleTranslation: () => void;
+    toggleBackdrop: () => void;
   }
 
   type OpenNativeResult =
-    | { ok: true; session: NativeSessionHandle; unlocked: boolean; showTrans: boolean }
+    | {
+        ok: true;
+        session: NativeSessionHandle;
+        unlocked: boolean;
+        showTrans: boolean;
+        showBackdrop: boolean;
+      }
     | { ok: false; notInstalled: boolean; error: string };
 
   const runtimeId = chrome.runtime?.id;
@@ -171,13 +178,19 @@
   transBtn.textContent = '译';
   transBtn.title = '切换中文译文显示';
 
+  const backdropBtn = document.createElement('button');
+  backdropBtn.type = 'button';
+  backdropBtn.className = 'seg is-muted hidden';
+  backdropBtn.textContent = '底';
+  backdropBtn.title = '切换歌词底板显示';
+
   const nativeCloseBtn = document.createElement('button');
   nativeCloseBtn.type = 'button';
   nativeCloseBtn.className = 'seg hidden';
   nativeCloseBtn.textContent = '关闭';
   nativeCloseBtn.title = '关闭透明桌面歌词并退出渲染进程';
 
-  pill.append(pipBtn, sep1, nativeOpenBtn, unlockBtn, transBtn, nativeCloseBtn);
+  pill.append(pipBtn, sep1, nativeOpenBtn, unlockBtn, transBtn, backdropBtn, nativeCloseBtn);
   shadow.append(launcherStyle, pill);
 
   (document.documentElement || document.body).appendChild(host);
@@ -222,13 +235,20 @@
     }, 3800);
   }
 
-  function updateNativeControlStyles(unlocked: boolean, showTrans: boolean) {
+  function updateNativeControlStyles(
+    unlocked: boolean,
+    showTrans: boolean,
+    showBackdrop: boolean
+  ) {
     unlockLabel.textContent = unlocked ? '锁定' : '拖动';
     unlockBtn.classList.toggle('is-accent', unlocked);
     unlockBtn.title = unlocked ? '锁回全鼠标穿透并隐藏定位框' : '解锁透明歌词以拖动位置';
     transBtn.classList.toggle('is-accent', showTrans);
     transBtn.classList.toggle('is-muted', !showTrans);
     transBtn.title = showTrans ? '隐藏中文译文' : '显示中文译文';
+    backdropBtn.classList.toggle('is-accent', showBackdrop);
+    backdropBtn.classList.toggle('is-muted', !showBackdrop);
+    backdropBtn.title = showBackdrop ? '隐藏歌词底板，切回纯透明' : '显示歌词底板';
   }
 
   function syncUiMode() {
@@ -242,12 +262,14 @@
       nativeOpenBtn.classList.add('hidden');
       unlockBtn.classList.remove('hidden');
       transBtn.classList.remove('hidden');
+      backdropBtn.classList.remove('hidden');
       nativeCloseBtn.classList.remove('hidden');
       return;
     }
 
     unlockBtn.classList.add('hidden');
     transBtn.classList.add('hidden');
+    backdropBtn.classList.add('hidden');
     nativeCloseBtn.classList.add('hidden');
     pipBtn.classList.remove('hidden');
     dot.classList.toggle('active', pipOpen);
@@ -278,6 +300,7 @@
     nativeOpenBtn.removeEventListener('click', onNativeOpenClick);
     unlockBtn.removeEventListener('click', onUnlockClick);
     transBtn.removeEventListener('click', onTransClick);
+    backdropBtn.removeEventListener('click', onBackdropClick);
     nativeCloseBtn.removeEventListener('click', onNativeCloseClick);
     window.removeEventListener('pagehide', onHostPageHide);
     window.removeEventListener('pageshow', onHostPageShow);
@@ -390,7 +413,11 @@
         openNativeOverlaySession?: (
           id: string,
           opts: {
-            onStatusChange?: (s: { unlocked: boolean; showTrans: boolean }) => void;
+            onStatusChange?: (s: {
+              unlocked: boolean;
+              showTrans: boolean;
+              showBackdrop: boolean;
+            }) => void;
             onClose?: (error?: string) => void;
           }
         ) => Promise<OpenNativeResult>;
@@ -403,7 +430,7 @@
 
       const res = await mod.openNativeOverlaySession(runtimeId, {
         onStatusChange: (s) => {
-          updateNativeControlStyles(s.unlocked, s.showTrans);
+          updateNativeControlStyles(s.unlocked, s.showTrans, s.showBackdrop);
         },
         onClose: (err) => {
           activeNative = null;
@@ -433,7 +460,7 @@
 
       resetNativeOpenBtn();
       activeNative = res.session;
-      updateNativeControlStyles(res.unlocked, res.showTrans);
+      updateNativeControlStyles(res.unlocked, res.showTrans, res.showBackdrop);
       syncUiMode();
     } catch (err) {
       flashNativeHint(
@@ -455,6 +482,11 @@
     transBtn.blur();
   }
 
+  function onBackdropClick() {
+    activeNative?.toggleBackdrop();
+    backdropBtn.blur();
+  }
+
   function onNativeCloseClick() {
     activeNative?.close();
   }
@@ -463,6 +495,7 @@
   nativeOpenBtn.addEventListener('click', onNativeOpenClick);
   unlockBtn.addEventListener('click', onUnlockClick);
   transBtn.addEventListener('click', onTransClick);
+  backdropBtn.addEventListener('click', onBackdropClick);
   nativeCloseBtn.addEventListener('click', onNativeCloseClick);
   window.addEventListener('pagehide', onHostPageHide);
   window.addEventListener('pageshow', onHostPageShow);

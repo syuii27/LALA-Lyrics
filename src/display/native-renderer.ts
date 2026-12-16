@@ -14,12 +14,14 @@ import { formatDiffSec, formatStatusMessage } from './status-text.ts';
 export interface NativeOverlayStatus {
   unlocked: boolean;
   showTrans: boolean;
+  showBackdrop: boolean;
 }
 
 export interface NativeSessionHandle {
   close: () => void;
   toggleUnlock: () => void;
   toggleTranslation: () => void;
+  toggleBackdrop: () => void;
 }
 
 export type OpenNativeOverlayResult =
@@ -28,6 +30,7 @@ export type OpenNativeOverlayResult =
       session: NativeSessionHandle;
       unlocked: boolean;
       showTrans: boolean;
+      showBackdrop: boolean;
     }
   | {
       ok: false;
@@ -53,6 +56,7 @@ export async function openNativeOverlaySession(
   let closedBeforeMount = false;
   let unlocked = false;
   let showTrans = true;
+  let showBackdrop = false;
   let pendingInitPos: NativeOverlayPosition | null = null;
   let lastFrame: NativeOverlayFrameMessage | null = null;
   let closeReasonError: string | undefined;
@@ -79,7 +83,11 @@ export async function openNativeOverlaySession(
     session?.close(false);
   }
 
-  function applyNativeStatus(patch: { unlocked?: boolean; showTrans?: boolean }) {
+  function applyNativeStatus(patch: {
+    unlocked?: boolean;
+    showTrans?: boolean;
+    showBackdrop?: boolean;
+  }) {
     let changed = false;
     if (typeof patch.unlocked === 'boolean' && patch.unlocked !== unlocked) {
       unlocked = patch.unlocked;
@@ -92,8 +100,15 @@ export async function openNativeOverlaySession(
       }
       changed = true;
     }
+    if (typeof patch.showBackdrop === 'boolean' && patch.showBackdrop !== showBackdrop) {
+      showBackdrop = patch.showBackdrop;
+      if (lastFrame) {
+        lastFrame = { ...lastFrame, showBackdrop };
+      }
+      changed = true;
+    }
     if (mounted && changed) {
-      options.onStatusChange?.({ unlocked, showTrans });
+      options.onStatusChange?.({ unlocked, showTrans, showBackdrop });
     }
   }
 
@@ -105,6 +120,7 @@ export async function openNativeOverlaySession(
       open?: boolean;
       unlocked?: boolean;
       showTrans?: boolean;
+      showBackdrop?: boolean;
       error?: string | null;
     };
     if (!payload.open) {
@@ -133,6 +149,7 @@ export async function openNativeOverlaySession(
         error?: string;
         unlocked?: boolean;
         showTrans?: boolean;
+        showBackdrop?: boolean;
         pos?: NativeOverlayPosition | null;
       }
     | undefined;
@@ -159,6 +176,7 @@ export async function openNativeOverlaySession(
 
   unlocked = Boolean(openRes.unlocked);
   showTrans = openRes.showTrans !== false;
+  showBackdrop = Boolean(openRes.showBackdrop);
   pendingInitPos = openRes.pos ?? null;
 
   function sendNativeMessage<T extends { ok?: boolean; error?: string }>(
@@ -197,8 +215,18 @@ export async function openNativeOverlaySession(
     sendNativeMessage({ type: 'NATIVE_FRAME', payload: frame });
   }
 
-  function sendControl(payload: { unlocked?: boolean; showTrans?: boolean }) {
-    sendNativeMessage<{ ok?: boolean; error?: string; unlocked?: boolean; showTrans?: boolean }>(
+  function sendControl(payload: {
+    unlocked?: boolean;
+    showTrans?: boolean;
+    showBackdrop?: boolean;
+  }) {
+    sendNativeMessage<{
+      ok?: boolean;
+      error?: string;
+      unlocked?: boolean;
+      showTrans?: boolean;
+      showBackdrop?: boolean;
+    }>(
       { type: 'NATIVE_CONTROL', payload },
       (res) => applyNativeStatus(res)
     );
@@ -209,6 +237,7 @@ export async function openNativeOverlaySession(
       if (!alive) return;
       const frame = buildNativeOverlayFrame(view, {
         showTrans,
+        showBackdrop,
         statusText: formatStatusMessage(view),
         warnText: view.versionWarning ? formatDiffSec(view.versionDiffMs) : '',
         initPos: pendingInitPos,
@@ -261,6 +290,7 @@ export async function openNativeOverlaySession(
     ok: true,
     unlocked,
     showTrans,
+    showBackdrop,
     session: {
       close() {
         session?.close(true);
@@ -270,6 +300,9 @@ export async function openNativeOverlaySession(
       },
       toggleTranslation() {
         sendControl({ showTrans: !showTrans });
+      },
+      toggleBackdrop() {
+        sendControl({ showBackdrop: !showBackdrop });
       },
     },
   };

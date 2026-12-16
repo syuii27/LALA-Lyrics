@@ -42,6 +42,7 @@ interface EventLogEntry {
 const STORAGE_KEY_SNAPSHOTS = 'snapshotsByTab';
 const STORAGE_KEY_PIP_TABS = 'pipOpenTabIds';
 const STORAGE_KEY_NATIVE_POS = 'nativeOverlayPos';
+const STORAGE_KEY_NATIVE_BACKDROP = 'nativeOverlayBackdrop';
 const STORAGE_KEY_NEG_CACHE = 'negativeCache';
 const STORAGE_KEY_LC_KEYS = 'lcKeys';
 const STORAGE_KEY_COOLDOWN = 'rateLimitUntilMs';
@@ -66,6 +67,7 @@ let nativePortEpoch = 0;
 let nativeOwnerTabId: number | null = null;
 let nativeUnlocked = false;
 let nativeShowTrans = true;
+let nativeShowBackdrop = false;
 let nativeSessionPos: NativeOverlayPosition | null = null;
 let cancelPendingNativeOpen: ((reason: string) => void) | null = null;
 let recentEvents: EventLogEntry[] = [];
@@ -78,6 +80,7 @@ let hydrationPromise: Promise<void> | null = null;
 let persistQueue: Promise<void> = Promise.resolve();
 let dirtyPlayback = false;
 let dirtyNativePos = false;
+let dirtyNativeBackdrop = false;
 let dirtyLyricsMeta = false;
 const dirtyLyricsPut = new Set<string>();
 const dirtyLyricsRemove = new Set<string>();
@@ -92,11 +95,12 @@ function getActiveDisplayTabIds(): Set<number> {
 }
 
 function enqueuePersist(
-  opts: { playback?: boolean; lyricsMeta?: boolean; nativePos?: boolean } = {}
+  opts: { playback?: boolean; lyricsMeta?: boolean; nativePos?: boolean; nativeBackdrop?: boolean } = {}
 ): Promise<void> {
   if (opts.playback) dirtyPlayback = true;
   if (opts.lyricsMeta) dirtyLyricsMeta = true;
   if (opts.nativePos) dirtyNativePos = true;
+  if (opts.nativeBackdrop) dirtyNativeBackdrop = true;
 
   persistQueue = persistQueue
     .then(async () => {
@@ -111,6 +115,10 @@ function enqueuePersist(
         if (nativeSessionPos) {
           payload[STORAGE_KEY_NATIVE_POS] = nativeSessionPos;
         }
+      }
+      if (dirtyNativeBackdrop) {
+        dirtyNativeBackdrop = false;
+        payload[STORAGE_KEY_NATIVE_BACKDROP] = nativeShowBackdrop;
       }
       if (dirtyLyricsMeta) {
         dirtyLyricsMeta = false;
@@ -323,6 +331,7 @@ function notifyNativeOwnerStatus(tabId: number | null, error?: string): void {
         open: nativePort !== null && nativeOwnerTabId === tabId,
         unlocked: nativeUnlocked,
         showTrans: nativeShowTrans,
+        showBackdrop: nativeShowBackdrop,
         error: error ?? null,
       },
     })
@@ -392,6 +401,7 @@ async function openNativeOverlay(
   error?: string;
   unlocked?: boolean;
   showTrans?: boolean;
+  showBackdrop?: boolean;
   pos?: NativeOverlayPosition | null;
 }> {
   await ensureHydrated();
@@ -424,6 +434,7 @@ async function openNativeOverlay(
       error?: string;
       unlocked?: boolean;
       showTrans?: boolean;
+      showBackdrop?: boolean;
       pos?: NativeOverlayPosition | null;
     }) => {
       if (settled) return;
@@ -471,6 +482,7 @@ async function openNativeOverlay(
             ok: true,
             unlocked: nativeUnlocked,
             showTrans: nativeShowTrans,
+            showBackdrop: nativeShowBackdrop,
             pos: nativeSessionPos,
           });
         })();
@@ -543,6 +555,9 @@ function ensureHydrated(): Promise<void> {
           Number.isFinite(savedPos.y)
         ) {
           nativeSessionPos = { x: Math.round(savedPos.x), y: Math.round(savedPos.y) };
+        }
+        if (typeof data[STORAGE_KEY_NATIVE_BACKDROP] === 'boolean') {
+          nativeShowBackdrop = data[STORAGE_KEY_NATIVE_BACKDROP] as boolean;
         }
         if (data[STORAGE_KEY_NEG_CACHE] && typeof data[STORAGE_KEY_NEG_CACHE] === 'object') {
           for (const [k, v] of Object.entries(
@@ -961,10 +976,11 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
       const senderTabId = sender.tab!.id as number;
       if (nativePort && nativeOwnerTabId === senderTabId) {
         try {
-          // Override showTrans with SW's authoritative state to prevent stale-frame races with NATIVE_CONTROL.
+          // Override showTrans/showBackdrop with SW's authoritative state to prevent stale-frame races with NATIVE_CONTROL.
           nativePort.postMessage({
             ...(message.payload as NativeOverlayFrameMessage),
             showTrans: nativeShowTrans,
+            showBackdrop: nativeShowBackdrop,
           });
           sendResponse({ ok: true });
         } catch (err) {
@@ -989,14 +1005,23 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
         sendResponse({ ok: false, error: 'Native overlay not open' });
         return false;
       }
-      const ctrl = (message.payload ?? {}) as { unlocked?: boolean; showTrans?: boolean };
+      const ctrl = (message.payload ?? {}) as {
+        unlocked?: boolean;
+        showTrans?: boolean;
+        showBackdrop?: boolean;
+      };
       if (typeof ctrl.unlocked === 'boolean') nativeUnlocked = ctrl.unlocked;
       if (typeof ctrl.showTrans === 'boolean') nativeShowTrans = ctrl.showTrans;
+      if (typeof ctrl.showBackdrop === 'boolean') {
+        nativeShowBackdrop = ctrl.showBackdrop;
+        void enqueuePersist({ nativeBackdrop: true });
+      }
       try {
         nativePort.postMessage({
           type: 'control',
           unlocked: nativeUnlocked,
           showTrans: nativeShowTrans,
+          showBackdrop: nativeShowBackdrop,
         });
         notifyNativeOwnerStatus(nativeOwnerTabId);
         sendResponse({
@@ -1004,6 +1029,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; payload?: unknow
           open: true,
           unlocked: nativeUnlocked,
           showTrans: nativeShowTrans,
+          showBackdrop: nativeShowBackdrop,
         });
       } catch (err) {
         closeNativeOverlay(true, toErrorMessage(err));

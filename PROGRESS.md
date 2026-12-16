@@ -8,25 +8,29 @@
 
 ## 当前状态
 
-LALA（`v0.1.0`，GitHub 仓库 `LALA-Lyrics`，`main` 分支）已完成 MVP 全部核心功能与公开发布准备；离线测试、扩展构建与 Release 分发包打包均已通过，待推送至 GitHub 并发布首个 Release。
+LALA `v0.2.0` 已在本地 `main` 分支定稿（保留 `v0.1.0` 标签 `f0fc4b1` 可随时回退，尚未推送）：原生透明歌词新增网页胶囊单按钮 `底` 开关，可在默认纯透明无底与零 GPU 哑光圆角底板（L3）间即时切换；全量离线测试、扩展构建、原生端管道实测与 `v0.2.0` 分发包打包均已通过。
 
 ## 最近完成
 
-- 统一项目命名为 `LALA`（`Lightweight Auto Lyrics for Apple Music`，仓库 `LALA-Lyrics`，包名 `lala-lyrics`），更新 `README.md` 门户说明与 `## 声明`、扩展清单标题、弹窗标题及项目文档。
-- 新增 MIT `LICENSE`、`.gitattributes` 与免 Node.js Release 打包脚本 `scripts/package-release.mjs`（`npm.cmd run package`）。
+- 原生透明歌词底板开关与 L3 哑光胶囊定稿：
+  - 协议与状态（`src/core/native-protocol.ts`、`src/background/service-worker.ts`、`src/display/native-renderer.ts`、`src/display/loader.ts`）：精简为布尔开关 `showBackdrop`（默认 `false` 保持 `0.1.0` 纯透明无底），仅在 Apple Music 页面右下角胶囊提供 `底` 按钮切换，状态仅存 `chrome.storage.session` 内存。
+  - 原生渲染（`src/native/lyrics-overlay.cs`）：开启底板时绘制贴字动态伸缩的 L3 哑光圆角胶囊（纯外缘 2 趟 `BoxBlurRegion` 柔和悬浮影 + `85%` 纵向微渐变填充 + `1px` 渐变细高光边 + 实色前景字），单行自动收紧高度、空句全透明消失，现行字号与默认位置不变。
+- 版本与文档同步：升级 `package.json` 与 `src/manifest.json` 至 `0.2.0`，补齐协议单测，同步更新 `README.md`、`REQUIREMENTS.md` 并追加决策记录 `D-009`。
 
 ### 验证状态
 
 - 已验证：
   - `npm.cmd test`：36/36 离线单元测试与 22 首基准回归全部通过。
-  - `npm.cmd run package`：构建 20 个扩展文件至 `dist/`（保留本地 `dist/native/`）并生成 `tmp/lala-lyrics-v0.1.0-win-edge.zip`（25 个文件，不含 `dist/native/`）。
+  - `npm.cmd run package` 与全量完整性/零落盘审计：构建 20 文件至 `dist/`，生成 `tmp/lala-lyrics-v0.2.0-win-edge.zip`（`81.7 KB`，25 文件不含 `dist/native/`），零运行期磁盘写入。
+  - 原生端编译与管道实测：`csc.exe` 编出 `32,768` 字节（`32.0 KB`），`/target:winexe` 重定向管道测试无底/底板/单行/暂停/解锁与关闭通过（`readyMs = 62`，`closeMs = 20`，`exitCode = 0`）。
 - 未验证：
-  - 推送至 GitHub 及 Release 压缩包在新机器上的解压实机验证。
+  - 用户本机重编 `dist/native/lyrics-overlay.exe` 并在 Edge 刷新 `dist/` 后的最终版复核。
+  - 推送 `main` 至 GitHub 与发布 `v0.2.0` Release（待用户确认后执行）。
 
 ## 下一步
 
-1. 推送 `main` 分支至 `syuii27/LALA-Lyrics` 并发布 `v0.1.0` Release（附 `tmp/lala-lyrics-v0.1.0-win-edge.zip`）。
-2. 按需为 `README.md` 补充桌面实机效果图。
+1. 用户运行 `powershell -ExecutionPolicy Bypass -File scripts\install-native-host.ps1` 并在 Edge 刷新扩展复核最终 `0.2.0` 版本（页面胶囊 `底` 按钮与无底/哑光底板切换）。
+2. 确认无误后推送 `main` 分支并在 GitHub 发布 `v0.2.0` Release（上传 `tmp/lala-lyrics-v0.2.0-win-edge.zip`）。
 
 ## 阻塞项
 

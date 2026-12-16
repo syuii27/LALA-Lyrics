@@ -17,12 +17,14 @@ export interface NativeOverlayFrameMessage {
   lang: LyricsLanguage;
   paused: boolean;
   showTrans: boolean;
+  showBackdrop: boolean;
   x?: number;
   y?: number;
 }
 
 export interface BuildNativeFrameOptions {
   showTrans: boolean;
+  showBackdrop?: boolean;
   statusText: string;
   warnText: string;
   initPos?: NativeOverlayPosition | null;
@@ -49,6 +51,7 @@ export function buildNativeOverlayFrame(
     lang: isReady ? view.lyricsLang : 'other',
     paused: view.mode !== 'idle' && !view.isPlaying,
     showTrans: options.showTrans,
+    showBackdrop: Boolean(options.showBackdrop),
   };
 
   if (
@@ -81,6 +84,7 @@ export function areNativeFramesEqual(
     a.lang === b.lang &&
     a.paused === b.paused &&
     a.showTrans === b.showTrans &&
+    a.showBackdrop === b.showBackdrop &&
     a.x === b.x &&
     a.y === b.y
   );
