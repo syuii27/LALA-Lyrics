@@ -4,14 +4,18 @@
 
 适用于 Windows Edge 上 Apple Music 网页版的轻量双语同步歌词工具，支持自动跨区匹配与纯透明鼠标穿透桌面歌词。
 
-| 纯透明穿透（默认） | 哑光底板（按需开启） | 画中画（免注册） |
+| 纯透明 | 哑光底板 | 画中画 |
 | :---: | :---: | :---: |
-| ![纯透明穿透模式](docs/preview-transparent.png) | ![哑光底板模式](docs/preview-backdrop.png) | ![免注册画中画模式](docs/preview-pip.png) |
+| ![纯透明](docs/preview-transparent.png) | ![哑光底板](docs/preview-backdrop.png) | ![画中画](docs/preview-pip.png) |
+
+| 页面控制条 |
+| :---: |
+| ![页面控制条](docs/preview-controls.png) |
 
 ## 特点
 
 - 自动匹配：接入网易云音乐同步原文与简体中文译文，结合日区元数据补名、多轮回退检索与防错配门禁，提升冷门及跨语言曲目命中率。
-- 两种显示模式：内置免注册画中画（Document PiP）与可选纯透明鼠标穿透桌面歌词，按需切换且互不干扰。
+- 两种显示模式：内置开箱即用的画中画（Document PiP）与可选纯透明鼠标穿透桌面歌词，按需切换且互不干扰。
 - 极轻无残留：零运行期磁盘写入、零系统托盘、零外部运行库依赖，关闭歌词或标签页后进程立即退出。
 
 ## 环境要求
@@ -53,8 +57,6 @@ powershell -ExecutionPolicy Bypass -File scripts\install-native-host.ps1
 - 全部控制均在页面右下角胶囊与工具栏扩展弹窗内完成（拖动位置、锁回穿透、切换译文、在页面胶囊切换底板、关闭）。
 - 解锁拖动后，右键窗体、按 `Esc` 或点击“锁定”即可恢复鼠标穿透。
 - 置顶支持常规桌面与无边框窗口化全屏画面；换目录或换机器时勿携带旧 `dist/native/`，在新路径重新运行一次安装脚本即可。
-
-![Apple Music 页面底部控制胶囊](docs/preview-controls.png)
 
 彻底卸载原生桌面端（不影响画中画模式）：
 

@@ -15,7 +15,7 @@ LALA `v0.2.0`（标签 `v0.2.0` -> `10fe04f`）已发布并完成本机原生渲
 - 远端标签同步：拉取并确认本地 `v0.1.0`（`f0fc4b1`）与 `v0.2.0`（`10fe04f`）标签齐备。
 - `README.md` 实机效果图与文档收尾：
   - 将 4 张核查无隐私的无损 PNG 截图入库 `docs/`：3 列等宽等大三模式对比图（`preview-transparent.png`、`preview-backdrop.png`、`preview-pip.png`，均为 `560×209` 且主歌词像素宽度严格一致）及四边对称页面底部控制条（`preview-controls.png`，`1222×108`）。
-  - 在 `README.md` 顶部与原生桌面歌词章节嵌入效果图，并在 `AGENTS.md` 登记 `docs/` 目录职责。
+  - 在 `README.md` 顶部统一展示三模式对比与页面控制条效果图，精简图注并消除“免注册”表述歧义，同时在 `AGENTS.md` 登记 `docs/` 目录职责。
 
 ### 验证状态
 
