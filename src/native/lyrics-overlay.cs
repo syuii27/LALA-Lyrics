@@ -1885,10 +1885,8 @@ namespace AmLyricsNativeOverlay
                 Font btnFont = GetCachedFont("Microsoft YaHei", 11.5f * scale, FontStyle.Regular);
                 Font hintFont = GetCachedFont("Microsoft YaHei", 10.5f * scale, FontStyle.Regular);
 
-                using (var lockFill = new SolidBrush(Color.FromArgb(44, 52, 170, 220)))
-                using (var lockText = new SolidBrush(Color.FromArgb(230, 134, 218, 248)))
                 using (var ghostFill = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
-                using (var resetText = new SolidBrush(Color.FromArgb(204, 232, 234, 238)))
+                using (var btnText = new SolidBrush(Color.FromArgb(212, 236, 238, 242)))
                 using (var closePen = new Pen(Color.FromArgb(196, 228, 228, 232), Math.Max(1.1f, 1.35f * scale)))
                 using (var hintBrush = new SolidBrush(Color.FromArgb(92, 255, 255, 255)))
                 using (var fmt = new StringFormat(StringFormat.GenericTypographic))
@@ -1902,13 +1900,13 @@ namespace AmLyricsNativeOverlay
                     {
                         g.FillPath(ghostFill, rp);
                     }
-                    g.DrawString("复位", btnFont, resetText, _resetBtnRect, fmt);
+                    g.DrawString("复位", btnFont, btnText, _resetBtnRect, fmt);
 
                     using (GraphicsPath lp = CreateRoundRect(_lockBtnRect, ScalePx(6)))
                     {
-                        g.FillPath(lockFill, lp);
+                        g.FillPath(ghostFill, lp);
                     }
-                    g.DrawString("锁定", btnFont, lockText, _lockBtnRect, fmt);
+                    g.DrawString("锁定", btnFont, btnText, _lockBtnRect, fmt);
 
                     using (GraphicsPath cp = CreateRoundRect(_closeBtnRect, ScalePx(6)))
                     {
