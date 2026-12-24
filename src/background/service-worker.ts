@@ -105,6 +105,7 @@ function enqueuePersist(
   persistQueue = persistQueue
     .then(async () => {
       const payload: Record<string, unknown> = {};
+      const keysToRemove: string[] = [];
       if (dirtyPlayback) {
         dirtyPlayback = false;
         payload[STORAGE_KEY_SNAPSHOTS] = snapshotsByTab;
@@ -114,6 +115,8 @@ function enqueuePersist(
         dirtyNativePos = false;
         if (nativeSessionPos) {
           payload[STORAGE_KEY_NATIVE_POS] = nativeSessionPos;
+        } else {
+          keysToRemove.push(STORAGE_KEY_NATIVE_POS);
         }
       }
       if (dirtyNativeBackdrop) {
@@ -136,7 +139,6 @@ function enqueuePersist(
         }
         dirtyLyricsPut.clear();
       }
-      const keysToRemove: string[] = [];
       if (dirtyLyricsRemove.size > 0) {
         for (const trackKey of dirtyLyricsRemove) {
           if (!lyricsCache.has(trackKey)) {
@@ -494,6 +496,9 @@ async function openNativeOverlay(
         Number.isFinite(msg.y)
       ) {
         nativeSessionPos = { x: Math.round(msg.x), y: Math.round(msg.y) };
+        void enqueuePersist({ nativePos: true });
+      } else if (msg.type === 'resetPos') {
+        nativeSessionPos = null;
         void enqueuePersist({ nativePos: true });
       } else if (msg.type === 'unlocked' && typeof msg.unlocked === 'boolean') {
         nativeUnlocked = msg.unlocked;

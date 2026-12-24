@@ -54,6 +54,7 @@ namespace AmLyricsNativeOverlay
         public const uint WM_LBUTTONDOWN = 0x0201;
         public const uint WM_RBUTTONUP = 0x0205;
         public const uint WM_NCLBUTTONDOWN = 0x00A1;
+        public const uint WM_MOVING = 0x0216;
         public const uint WM_ENTERSIZEMOVE = 0x0231;
         public const uint WM_EXITSIZEMOVE = 0x0232;
         public const uint WM_DPICHANGED = 0x02E0;
@@ -494,6 +495,7 @@ namespace AmLyricsNativeOverlay
         private const int BASE_HEIGHT_DIP = 124;
         private const double DEFAULT_CENTER_Y_RATIO = 0.165;
         private const double MAX_MONITOR_WIDTH_RATIO = 0.56;
+        private const int CENTER_SNAP_DIP = 18;
         private const byte LOCKED_OPACITY_ALPHA = 217; // ~85% opacity when click-through locked; 255 when unlocked for dragging.
         private const int MAX_NATIVE_MSG_BYTES = 65536;
 
@@ -512,6 +514,7 @@ namespace AmLyricsNativeOverlay
         private int _bufWidth;
         private int _bufHeight;
         private bool _isDragging;
+        private bool _isSnappedCenter;
 
         private IntPtr _memDC = IntPtr.Zero;
         private IntPtr _dibBitmap = IntPtr.Zero;
@@ -533,7 +536,9 @@ namespace AmLyricsNativeOverlay
         private int _cachedPlateDpi;
         private int _cachedPlateW;
         private int _cachedPlateH;
+        private bool _cachedPlateSnapped;
 
+        private Rectangle _resetBtnRect;
         private Rectangle _lockBtnRect;
         private Rectangle _closeBtnRect;
 
@@ -997,6 +1002,7 @@ namespace AmLyricsNativeOverlay
                     if (nextUnlocked != _state.Unlocked)
                     {
                         _state.Unlocked = nextUnlocked;
+                        if (!nextUnlocked) _isSnappedCenter = false;
                         needUnlockSync = true;
                         needRender = true;
                     }
@@ -1133,9 +1139,48 @@ namespace AmLyricsNativeOverlay
         {
             if (_state.Unlocked == unlocked) return;
             _state.Unlocked = unlocked;
+            if (!unlocked) _isSnappedCenter = false;
             ApplyClickThroughStyle();
             RenderAndPresent(false);
             SendJson(unlocked ? "{\"type\":\"unlocked\",\"unlocked\":true}" : "{\"type\":\"unlocked\",\"unlocked\":false}");
+        }
+
+        private bool TrySnapHorizontalCenter(ref Native.RECT rc)
+        {
+            int rectW = Math.Max(1, rc.Right - rc.Left);
+            var centerPt = new Native.POINT
+            {
+                X = rc.Left + rectW / 2,
+                Y = rc.Top + Math.Max(1, rc.Bottom - rc.Top) / 2
+            };
+            Native.RECT monArea, monWork;
+            IntPtr mon = Native.MonitorFromPoint(centerPt, Native.MONITOR_DEFAULTTONEAREST);
+            if (!TryGetMonitorBounds(mon, out monArea, out monWork))
+            {
+                GetCurrentMonitorBounds(out monArea, out monWork);
+            }
+            int monW = Math.Max(320, monArea.Right - monArea.Left);
+            int centerX = monArea.Left + (monW - rectW) / 2;
+            if (Math.Abs(rc.Left - centerX) <= ScalePx(CENTER_SNAP_DIP))
+            {
+                rc.Left = centerX;
+                rc.Right = centerX + rectW;
+                return true;
+            }
+            return false;
+        }
+
+        private void ResetToDefaultPosition()
+        {
+            _isSnappedCenter = false;
+            _state.HasInitPos = true;
+            Native.RECT monArea, workArea;
+            IntPtr primaryMon = GetPrimaryMonitorBounds(out monArea, out workArea);
+            ApplyDpi(ReadMonitorDpi(primaryMon));
+            EnsureSurfaceBuffers(monArea, workArea);
+            ComputeDefaultPosition(monArea, workArea);
+            RenderAndPresent(true);
+            SendJson("{\"type\":\"resetPos\"}");
         }
 
         private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -1186,6 +1231,24 @@ namespace AmLyricsNativeOverlay
                         _isDragging = true;
                         return IntPtr.Zero;
 
+                    case Native.WM_MOVING:
+                        if (_state.Unlocked && lParam != IntPtr.Zero)
+                        {
+                            Native.RECT movingRc = (Native.RECT)Marshal.PtrToStructure(lParam, typeof(Native.RECT));
+                            bool snapped = TrySnapHorizontalCenter(ref movingRc);
+                            if (snapped)
+                            {
+                                Marshal.StructureToPtr(movingRc, lParam, false);
+                            }
+                            if (snapped != _isSnappedCenter)
+                            {
+                                _isSnappedCenter = snapped;
+                                RenderAndPresent(false);
+                            }
+                            return new IntPtr(1);
+                        }
+                        break;
+
                     case Native.WM_MOVE:
                         Native.RECT moveRc;
                         if (Native.GetWindowRect(hWnd, out moveRc))
@@ -1197,9 +1260,12 @@ namespace AmLyricsNativeOverlay
 
                     case Native.WM_EXITSIZEMOVE:
                         _isDragging = false;
+                        bool wasSnapped = _isSnappedCenter;
+                        _isSnappedCenter = false;
                         Native.RECT rc;
                         if (Native.GetWindowRect(hWnd, out rc))
                         {
+                            _state.HasInitPos = true;
                             _winX = rc.Left;
                             _winY = rc.Top;
                             Native.RECT monArea, monWork;
@@ -1210,8 +1276,14 @@ namespace AmLyricsNativeOverlay
                             int prevX = _winX;
                             int prevY = _winY;
                             EnsureSurfaceBuffers(monArea, monWork);
+                            int monW = Math.Max(320, monArea.Right - monArea.Left);
+                            int centerX = monArea.Left + (monW - _bufWidth) / 2;
+                            if (Math.Abs(_winX - centerX) <= ScalePx(CENTER_SNAP_DIP))
+                            {
+                                _winX = centerX;
+                            }
                             ClampPositionToWorkArea(monWork);
-                            if (dpiChanged || _bufWidth != prevW || _bufHeight != prevH || _winX != prevX || _winY != prevY)
+                            if (dpiChanged || wasSnapped || _bufWidth != prevW || _bufHeight != prevH || _winX != prevX || _winY != prevY)
                             {
                                 RenderAndPresent(true);
                             }
@@ -1230,6 +1302,11 @@ namespace AmLyricsNativeOverlay
                         {
                             int lx = (short)(lParam.ToInt64() & 0xFFFF);
                             int ly = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
+                            if (_resetBtnRect.Contains(lx, ly))
+                            {
+                                ResetToDefaultPosition();
+                                return IntPtr.Zero;
+                            }
                             if (_lockBtnRect.Contains(lx, ly))
                             {
                                 SetUnlockedFromUi(false);
@@ -1752,7 +1829,11 @@ namespace AmLyricsNativeOverlay
 
         private void EnsureUnlockedPlate(int w, int h, float scale)
         {
-            if (_cachedUnlockedPlate != null && _cachedPlateDpi == _dpi && _cachedPlateW == w && _cachedPlateH == h)
+            if (_cachedUnlockedPlate != null
+                && _cachedPlateDpi == _dpi
+                && _cachedPlateW == w
+                && _cachedPlateH == h
+                && _cachedPlateSnapped == _isSnappedCenter)
             {
                 return;
             }
@@ -1776,12 +1857,15 @@ namespace AmLyricsNativeOverlay
                     g.DrawPath(pen, path);
                 }
 
-                // Centered minimalist drag handle pill.
+                // Centered minimalist drag handle pill (lights cyan when snapped to monitor horizontal center).
                 int gripW = ScalePx(36);
                 int gripH = Math.Max(3, ScalePx(3));
                 var gripRect = new Rectangle((w - gripW) / 2, ScalePx(8), gripW, gripH);
+                Color gripColor = _isSnappedCenter
+                    ? Color.FromArgb(225, 52, 170, 220)
+                    : Color.FromArgb(78, 255, 255, 255);
                 using (GraphicsPath gp = CreateRoundRect(gripRect, Math.Max(1, gripH / 2)))
-                using (var gripBrush = new SolidBrush(Color.FromArgb(78, 255, 255, 255)))
+                using (var gripBrush = new SolidBrush(gripColor))
                 {
                     g.FillPath(gripBrush, gp);
                 }
@@ -1790,18 +1874,21 @@ namespace AmLyricsNativeOverlay
                 int btnH = ScalePx(22);
                 int closeW = ScalePx(24);
                 int lockW = ScalePx(44);
+                int resetW = ScalePx(44);
                 int topY = ScalePx(7);
                 int gap = ScalePx(6);
 
                 _closeBtnRect = new Rectangle(w - ScalePx(12) - closeW, topY, closeW, btnH);
                 _lockBtnRect = new Rectangle(_closeBtnRect.Left - gap - lockW, topY, lockW, btnH);
+                _resetBtnRect = new Rectangle(_lockBtnRect.Left - gap - resetW, topY, resetW, btnH);
 
                 Font btnFont = GetCachedFont("Microsoft YaHei", 11.5f * scale, FontStyle.Regular);
                 Font hintFont = GetCachedFont("Microsoft YaHei", 10.5f * scale, FontStyle.Regular);
 
                 using (var lockFill = new SolidBrush(Color.FromArgb(44, 52, 170, 220)))
                 using (var lockText = new SolidBrush(Color.FromArgb(230, 134, 218, 248)))
-                using (var closeFill = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+                using (var ghostFill = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+                using (var resetText = new SolidBrush(Color.FromArgb(204, 232, 234, 238)))
                 using (var closePen = new Pen(Color.FromArgb(196, 228, 228, 232), Math.Max(1.1f, 1.35f * scale)))
                 using (var hintBrush = new SolidBrush(Color.FromArgb(92, 255, 255, 255)))
                 using (var fmt = new StringFormat(StringFormat.GenericTypographic))
@@ -1811,6 +1898,12 @@ namespace AmLyricsNativeOverlay
                     fmt.LineAlignment = StringAlignment.Center;
                     fmt.FormatFlags |= StringFormatFlags.NoClip;
 
+                    using (GraphicsPath rp = CreateRoundRect(_resetBtnRect, ScalePx(6)))
+                    {
+                        g.FillPath(ghostFill, rp);
+                    }
+                    g.DrawString("复位", btnFont, resetText, _resetBtnRect, fmt);
+
                     using (GraphicsPath lp = CreateRoundRect(_lockBtnRect, ScalePx(6)))
                     {
                         g.FillPath(lockFill, lp);
@@ -1819,7 +1912,7 @@ namespace AmLyricsNativeOverlay
 
                     using (GraphicsPath cp = CreateRoundRect(_closeBtnRect, ScalePx(6)))
                     {
-                        g.FillPath(closeFill, cp);
+                        g.FillPath(ghostFill, cp);
                     }
                     closePen.StartCap = LineCap.Round;
                     closePen.EndCap = LineCap.Round;
@@ -1855,6 +1948,7 @@ namespace AmLyricsNativeOverlay
             _cachedPlateDpi = _dpi;
             _cachedPlateW = w;
             _cachedPlateH = h;
+            _cachedPlateSnapped = _isSnappedCenter;
         }
 
         private static GraphicsPath CreateRoundRect(Rectangle r, int radius)
