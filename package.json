@@ -1,6 +1,6 @@
 {
   "name": "lala-lyrics",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "LALA - Lightweight Auto Lyrics for Apple Music Web on Windows Edge",
