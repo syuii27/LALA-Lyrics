@@ -217,7 +217,7 @@ export function splitArtists(str: string): string[] {
 }
 
 /**
- * Split cross-script hyphenated bilingual titles (e.g. "ピースサイン - Peace Sign")
+ * Split cross-script hyphenated bilingual titles (e.g. "CJK - Latin")
  * while refusing to split version/edition suffixes such as "- From THE FIRST TAKE" or "- Live".
  */
 export function extractBilingualTitleParts(str: string): [string, string] | null {
@@ -274,7 +274,7 @@ export function bestTitleSimilarity(sourceTitles: string[], candTitles: string[]
 
 /**
  * Artist similarity with a strictly capped (0.75) whole-word prefix fallback for
- * mononymous stage names vs two-word legal names (e.g. "Sia" vs "Sia Furler").
+ * mononymous stage names vs two-word legal names (e.g. "Name" vs "Name Surname").
  * Capping at 0.75 allows Gate 1 (which also requires title + duration match) while
  * never unlocking Gate 2/3 (>= 0.90).
  */
