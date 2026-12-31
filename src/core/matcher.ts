@@ -13,8 +13,11 @@ import type {
   RankedCandidate,
 } from './types.ts';
 import {
+  bestArtistSimilarity,
   bestSimilarity,
+  bestTitleSimilarity,
   detectVersionPenalty,
+  extractBilingualTitleParts,
   hasCrossScriptTitles,
   normalizeText,
   splitArtists,
@@ -63,8 +66,8 @@ export function scoreCandidate(
     .flatMap(splitArtists);
   const candAlbums = cand.album ? [cand.album] : [];
 
-  const titleSim = bestSimilarity(sourceTitles, candTitles, stripTitleDecorations);
-  const artistSim = bestSimilarity(sourceArtists, candArtists);
+  const titleSim = bestTitleSimilarity(sourceTitles, candTitles);
+  const artistSim = bestArtistSimilarity(sourceArtists, candArtists);
   const albumSim = bestSimilarity(sourceAlbums, candAlbums, stripAlbumDecorations);
 
   const refDurationMs =
@@ -72,7 +75,7 @@ export function scoreCandidate(
   const durDiffMs =
     refDurationMs > 0 && cand.durationMs > 0 ? Math.abs(cand.durationMs - refDurationMs) : null;
   const durScore = durationScore(durDiffMs);
-  const penalty = detectVersionPenalty(sourceTitles, sourceAlbums, cand);
+  const penalty = detectVersionPenalty(sourceTitles, sourceAlbums, cand, sourceArtists);
   const albumBonus = albumSim >= 0.85 ? 0.04 : 0;
 
   const total = titleSim * 0.48 + artistSim * 0.27 + durScore * 0.25 + albumBonus - penalty;
@@ -113,13 +116,13 @@ function classifyWithPool(
     return 'strong';
   }
 
-  // Gate 2: cross-language title rescue (exact artist + tight duration window).
+  // Gate 2: cross-language title rescue (exact artist + cross-script + unique title in 1500ms window).
   if (score.artistSim >= 0.9 && score.durDiffMs !== null && score.durDiffMs <= 1500) {
-    if (score.albumSim >= 0.8) {
-      return 'artist_duration';
-    }
     const candTitles = [candidate.name, ...candidate.alias, ...candidate.tns].filter(Boolean);
-    if (score.durDiffMs <= 500 && hasCrossScriptTitles(sourceTitles, candTitles)) {
+    if (
+      (score.albumSim >= 0.8 || score.durDiffMs <= 500) &&
+      hasCrossScriptTitles(sourceTitles, candTitles)
+    ) {
       const distinctTitlesInWindow = new Set(
         allScored
           .filter(
@@ -369,12 +372,19 @@ export async function matchTrack(
     plannedQueries.push({ reason, keyword: clean, limit });
   };
 
-  // Up to 3 core rounds: enriched -> source -> primary title-only
+  const primaryBilingual = extractBilingualTitleParts(primaryTitle);
+  const sourceBilingual = extractBilingualTitleParts(sourceCleanTitle);
+  const coreBilingualTitle = primaryBilingual?.[0] ?? sourceBilingual?.[0] ?? null;
+
+  // Core rounds (3 for normal tracks): enriched -> source -> bilingual split core (if any) -> title-only
   if (jp) {
     addPlanned('enriched', `${primaryTitle} ${primaryArtist}`, 10);
   }
   addPlanned('source', `${sourceCleanTitle} ${sourceArtist}`, 10);
-  addPlanned('title_only', primaryTitle, 10);
+  if (coreBilingualTitle) {
+    addPlanned('bilingual_core', `${coreBilingualTitle} ${primaryArtist}`, 10);
+  }
+  addPlanned('title_only', coreBilingualTitle ?? primaryTitle, 10);
 
   const candidateMap = new Map<number, NeteaseSongCandidate>();
   const queriesRun: QueryTrace[] = [];

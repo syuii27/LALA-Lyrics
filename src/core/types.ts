@@ -109,7 +109,7 @@ export interface RankedCandidate {
 
 export interface QueryTrace {
   round: number;
-  reason: 'enriched' | 'source' | 'title_only' | 'artist_fallback';
+  reason: 'enriched' | 'source' | 'bilingual_core' | 'title_only' | 'artist_fallback';
   keyword: string;
   limit: number;
   ok: boolean;

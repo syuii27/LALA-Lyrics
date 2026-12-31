@@ -75,7 +75,7 @@
 ### D-007：匹配三道防错配门禁与 version_warning 自动展示边界
 
 - 日期：2026-11-30
-- 状态：部分替代（Gate 3 版本时长差提示的展示位置已由 D-009 收口至诊断弹窗）
+- 状态：部分替代（Gate 3 版本时长差提示的展示位置已由 D-009 收口至诊断弹窗；Gate 2 同专辑分支的跨文字与唯一性约束及防错配惩罚细则已由 D-010 修订）
 - 决定：核心匹配器（src/core/matcher.ts）统一执行三道确定性自动命中门禁，凡 penalty > 0 或 artistSim < 0.35 一律硬拒为 unmatched：
   - Gate 1（strong）：titleSim >= 0.60、artistSim >= 0.50 且时长差 <= 3500ms（或时长缺省）。
   - Gate 2（artist_duration，跨语言标题补救）：artistSim >= 0.90 且满足“专辑匹配 >= 0.80 且时长差 <= 1500ms”或“跨文字体系标题、时长差 <= 500ms 且窗口内唯一去重标题”。
@@ -119,3 +119,22 @@
   - 放弃 Windows Acrylic / Mica 实时背景模糊：会引入持续 GPU/DWM 合成开销，且与动态伸缩大圆角全穿透分层窗口存在矩形边界伪影冲突。
   - 放弃定时截屏采样桌面亮度自动反色：持续消耗 CPU/GPU 且在部分安全环境下敏感。
   - 放弃多底色循环切换：仅保留单一中性哑光底板开关，交互精简为与 `译` 对称的单字布尔按钮，降低维护与心智负担。
+
+### D-010：收紧 Gate 2 同专辑补救边界并补齐跨语言双语标题与版本防错配规则
+
+- 日期：2026-12-31
+- 状态：生效（修订 D-007 的 Gate 2 同专辑分支与版本防错配惩罚细则）
+- 决定：
+  - Gate 2（`artist_duration`）统一要求 `artistSim >= 0.90`、跨文字体系标题（`hasCrossScriptTitles`）且 1500ms 窗口内去重标题唯一；在此基础上，同专辑匹配（`albumSim >= 0.80`）放宽时长窗口至 `<= 1500ms`，否则维持 `<= 500ms`。
+  - 标题归一化（`src/core/text-normalize.ts`）与匹配器（`src/core/matcher.ts`）补齐实测暴露的 6 类命名与防错配边界：
+    - 跨文字连字符双语标题（如 `ピースサイン - Peace Sign`）在排除版本后缀（如 `- From THE FIRST TAKE`、`- Live`、`- Japanese Ver.`）后双向拆段参与打分（上限 `0.95`），并在首轮未强早退时补充主段检索（`bilingual_core`）。
+    - 扩展括号装饰清理覆盖 `( + 合作者 )`、`(Prod.&Feat. ...)`、`(From ...)`（显式排除 `From THE FIRST TAKE`）、中文影视主题曲括号与 `(唱片版)`/`(专辑版)`/`(单曲版)`；不再无条件剥离 `Japanese`/`English Version`。
+    - 修正日文 `live` 正则为 `(?<!ラブ)ライブ` 消除 Love Live! 专辑误杀；补齐伴奏缩写 `(Inst.)`/`[Inst]`、外语重填词版本单向惩罚（按规范语种分组，如 `Japan Version` 与 `JP Ver.` 不互罚）以及精确交响/爱乐乐团翻奏惩罚（限定 `symphony orchestra`/`philharmonic`/交响乐团等，不裸匹配 `orchestra`）。
+    - 艺人拆分补齐括号内别名（如 `BTS (防弹少年团)`），并对“单语素艺名对 2 词全名首词”（如 `Sia` 对 `Sia Furler`）提供停用词过滤且封顶 `0.75` 的前缀匹配（仅可过 Gate 1，不解锁 Gate 2/3）。
+- 理由与依据：
+  - 基于 77 首真实 Apple Music 曲目（`BOOTLEG` 全辑 14 首 + 跨日/欧美/韩/华语 63 首）实测复现了 3 起匹配失败（`ピースサイン - Peace Sign`、`Snow halation`、`Chandelier / Sia Furler`）、3 起静默错配（`What Was I Made For?` 错配大提琴交响纯音乐版、`You Were Beautiful` 错配英文版错失 0ms 韩语原版、`Spring Day` 错配日文版）及多起同专辑相近时长邻近曲目隐患（如 `Abbey Road` 826ms 差、`BOOTLEG` 483ms 差）。
+  - 修订后 22 首离线基准仍保持 21/21 命中、0/22 错配且零新增未录制查询词，上述 6 首问题曲目及 12 首边界/反例曲目实机复测全部通过。
+- 被放弃的备选及影响：
+  - 放弃“JP Lookup 返回纯片假名艺人时切回原艺人名”：实查 `singles-22.json` 确认 `Hachi -> ハチ`、`hitorie -> ヒトリエ`、`Yorushika -> ヨルシカ`、`Yuika -> 『ユイカ』` 等原生日本艺人即为拉丁转纯片假名，启发式切换会误伤并破坏离线回归。
+  - 放弃“按多艺人列表顺序对靠后艺人降权”：Apple Music 与网易云多艺人排序常不一致，剥离 `(From ...)` 加精确交响乐团惩罚已足够处理翻奏抢排且无排序副作用。
+  - 代价：收紧 Gate 2 后不再尝试对“同专辑同文字但简繁全异”曲目走无标题补救（繁简转换仍按 `REQUIREMENTS.md` 留待后续决定）。

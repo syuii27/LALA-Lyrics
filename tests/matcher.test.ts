@@ -12,8 +12,11 @@ import type {
 } from '../src/core/types.ts';
 import { matchTrack, rankCandidates } from '../src/core/matcher.ts';
 import {
+  bestArtistSimilarity,
+  bestTitleSimilarity,
   detectVersionPenalty,
   diceSimilarity,
+  extractBilingualTitleParts,
   hasCrossScriptTitles,
   normalizeText,
   splitArtists,
@@ -543,4 +546,391 @@ test('negative cache enforces TTL and max size, and rate-limit / partial-failure
   assert.equal(timeoutRes.rateLimited, false);
   assert.equal(timeoutRounds, 1);
   assert.equal(errCache.size, 0);
+});
+
+test('bilingual hyphenated title splitting handles cross-script titles while guarding version suffixes', async () => {
+  assert.deepEqual(extractBilingualTitleParts('ピースサイン - Peace Sign'), ['ピースサイン', 'Peace Sign']);
+  assert.deepEqual(extractBilingualTitleParts('さよーならまたいつか!- Sayonara'), [
+    'さよーならまたいつか!',
+    'Sayonara',
+  ]);
+  assert.deepEqual(extractBilingualTitleParts('烏 - Raven'), ['烏', 'Raven']);
+  assert.deepEqual(extractBilingualTitleParts('地球儀 - Spinning Globe'), ['地球儀', 'Spinning Globe']);
+
+  // Must NOT split version/edition suffixes or same-script titles
+  assert.equal(extractBilingualTitleParts('紅蓮華 - From THE FIRST TAKE'), null);
+  assert.equal(extractBilingualTitleParts('春雷 - Live'), null);
+  assert.equal(extractBilingualTitleParts('春雷 - Acoustic'), null);
+  assert.equal(extractBilingualTitleParts('春雷 - Japanese Ver.'), null);
+  assert.equal(extractBilingualTitleParts('春雷 - 2019 Mix'), null);
+  assert.equal(extractBilingualTitleParts('春雷 - Inst.'), null);
+  assert.equal(extractBilingualTitleParts('Muzai Moratorium - Innocence Moratorium'), null);
+
+  // Symmetric scoring: bilingual source vs single-script candidate, and vice versa
+  assert.equal(bestTitleSimilarity(['ピースサイン - Peace Sign'], ['ピースサイン']), 0.95);
+  assert.equal(bestTitleSimilarity(['地球儀'], ['地球儀 - Spinning Globe']), 0.95);
+  // Exact full-title match still outranks split match
+  assert.equal(bestTitleSimilarity(['地球儀 - Spinning Globe'], ['地球儀 - Spinning Globe']), 1.0);
+
+  // End-to-end matcher: Round 1 gets 1525ms single -> triggers bilingual_core round -> selects exact 60ms BOOTLEG cut
+  const queriesSeen: string[] = [];
+  const res = await matchTrack(
+    makeTrack({
+      catalogId: '1538275660',
+      title: 'ピースサイン - Peace Sign',
+      artist: '米津玄师',
+      album: 'BOOTLEG',
+      durationMs: 238525,
+    }),
+    {
+      itunesLookup: async () => ({
+        ok: true,
+        httpStatus: 200,
+        variant: {
+          storefront: 'JP',
+          title: 'ピースサイン - Peace Sign',
+          artist: '米津玄師',
+          album: 'BOOTLEG',
+          durationMs: 238525,
+        },
+        error: null,
+      }),
+      neteaseSearch: async (keyword) => {
+        queriesSeen.push(keyword);
+        if (keyword === 'ピースサイン 米津玄師') {
+          return makeSearchRes([
+            makeCandidate({
+              id: 512359196,
+              name: 'ピースサイン',
+              artists: [{ id: 159300, name: '米津玄師', alias: ['ハチ'], tns: ['米津玄师'] }],
+              album: 'BOOTLEG',
+              durationMs: 238585,
+            }),
+          ]);
+        }
+        return makeSearchRes([
+          makeCandidate({
+            id: 485355004,
+            name: 'ピースサイン',
+            artists: [{ id: 159300, name: '米津玄師', alias: ['ハチ'], tns: ['米津玄师'] }],
+            album: 'ピースサイン',
+            durationMs: 237000,
+          }),
+        ]);
+      },
+    }
+  );
+  assert.equal(res.status, 'matched');
+  assert.equal(res.confidence, 'strong');
+  assert.equal(res.selected?.candidate.id, 512359196);
+  assert.ok(queriesSeen.includes('ピースサイン 米津玄師'));
+});
+
+test('non-standard bracket stripping preserves THE FIRST TAKE and language versions while cleaning OST/collab tags', () => {
+  assert.equal(stripTitleDecorations('砂の惑星 ( + 初音ミク )'), '砂の惑星');
+  assert.equal(stripTitleDecorations('fogbound ( + 池田エライザ )'), 'fogbound');
+  assert.equal(stripTitleDecorations('灰色と青 ( + 菅田将暉 )'), '灰色と青');
+  assert.equal(stripTitleDecorations('에잇(Prod.&Feat. SUGA of BTS)'), '에잇');
+  assert.equal(stripTitleDecorations('おもかげ (produced by Vaundy)'), 'おもかげ');
+  assert.equal(
+    stripTitleDecorations('What Was I Made For? (From The Motion Picture "Barbie")'),
+    'What Was I Made For?'
+  );
+  assert.equal(
+    stripTitleDecorations('What Was I Made For? [From The Motion Picture "Barbie"]'),
+    'What Was I Made For?'
+  );
+  assert.equal(stripTitleDecorations('光年之外 (电影《太空旅客》主题曲)'), '光年之外');
+  assert.equal(stripTitleDecorations('光年之外 (電影《Passengers》中國區主題曲)'), '光年之外');
+  assert.equal(stripTitleDecorations('大鱼 (唱片版)'), '大鱼');
+
+  // Must preserve THE FIRST TAKE and foreign-language version markers
+  assert.equal(stripTitleDecorations('紅蓮華 (From THE FIRST TAKE)'), '紅蓮華 (From THE FIRST TAKE)');
+  assert.equal(stripTitleDecorations('紅蓮華 - From THE FIRST TAKE'), '紅蓮華 - From THE FIRST TAKE');
+  assert.equal(
+    stripTitleDecorations('You Were Beautiful (English Version)'),
+    'You Were Beautiful (English Version)'
+  );
+  assert.equal(
+    stripTitleDecorations('Spring Day (Japanese Version)'),
+    'Spring Day (Japanese Version)'
+  );
+});
+
+test('penalties handle Love Live Japanese katakana, Inst. abbreviation, language versions, and symphony orchestras without false positives', async () => {
+  // Japanese Love Live! album must NOT be penalized, while real Japanese live albums still are
+  const snowHalation = makeCandidate({
+    id: 2103450673,
+    name: 'Snow halation',
+    artists: [{ id: 1, name: "μ's", alias: [], tns: [] }],
+    album: "ラブライブ！ μ's Best Album Best Live! collection",
+    durationMs: 260266,
+  });
+  assert.equal(detectVersionPenalty(['Snow halation'], ['Snow halation - EP'], snowHalation), 0);
+
+  const realJpLive = makeCandidate({
+    name: 'Snow halation',
+    album: '武道館ライブ 2016',
+  });
+  assert.ok(detectVersionPenalty(['Snow halation'], ['Snow halation - EP'], realJpLive) >= 0.35);
+
+  // (Inst.) / [Inst] / - Inst. penalized, while Instant Crush / Instrument are untouched
+  assert.ok(detectVersionPenalty(['Ditto'], ['Ditto'], makeCandidate({ name: 'Ditto (Inst.)' })) >= 0.35);
+  assert.ok(detectVersionPenalty(['Ditto'], ['Ditto'], makeCandidate({ name: 'Ditto [Inst]' })) >= 0.35);
+  assert.ok(detectVersionPenalty(['Ditto'], ['Ditto'], makeCandidate({ name: 'Ditto - Inst.' })) >= 0.35);
+  assert.equal(
+    detectVersionPenalty(['Instant Crush'], ['Random Access Memories'], makeCandidate({ name: 'Instant Crush' })),
+    0
+  );
+  assert.equal(
+    detectVersionPenalty(['Instrument'], ['Album'], makeCandidate({ name: 'Instrument' })),
+    0
+  );
+
+  // Language version mismatch penalties + canonical language grouping + anti-false-positive titles
+  assert.ok(
+    detectVersionPenalty(['Spring Day'], ['YOU NEVER WALK ALONE'], makeCandidate({ name: 'Spring Day (Japanese Version)' })) >=
+      0.35
+  );
+  assert.ok(
+    detectVersionPenalty(['Spring Day'], ['YOU NEVER WALK ALONE'], makeCandidate({ name: 'Spring Day (Japanese ver.)' })) >=
+      0.35
+  );
+  assert.ok(
+    detectVersionPenalty(['BOY IN LUV'], ['Skool Luv Affair'], makeCandidate({ name: 'BOY IN LUV -Japanese Ver.-' })) >=
+      0.35
+  );
+  assert.ok(
+    detectVersionPenalty(
+      ['You Were Beautiful'],
+      ['Every DAY6 February - Single'],
+      makeCandidate({ name: 'You Were Beautiful (English Version)' })
+    ) >= 0.35
+  );
+  assert.ok(
+    detectVersionPenalty(['喜欢你'], ['喜欢你'], makeCandidate({ name: '喜欢你 (粤语版)' })) >= 0.35
+  );
+  // Same canonical language group (Japan Version <-> JP Ver.) must NOT penalize
+  assert.equal(
+    detectVersionPenalty(
+      ['How You Like That (Japan Version)'],
+      ['How You Like That (Japan Version) - Single'],
+      makeCandidate({ name: 'How You Like That (JP Ver.)' })
+    ),
+    0
+  );
+  // Normal titles containing language words without version/ver. must NOT penalize
+  assert.equal(
+    detectVersionPenalty(
+      ['Englishman in New York'],
+      ['...Nothing Like the Sun'],
+      makeCandidate({ name: 'Englishman in New York' })
+    ),
+    0
+  );
+  assert.equal(
+    detectVersionPenalty(['Turning Japanese'], ['New Clear Days'], makeCandidate({ name: 'Turning Japanese' })),
+    0
+  );
+
+  // Symphony / Philharmonic orchestra renditions penalized while rock/electronic bands with "Orchestra" are untouched
+  const hauserCello = makeCandidate({
+    id: 2730255671,
+    name: 'What Was I Made For? (from "Barbie")',
+    artists: [
+      { id: 1, name: 'HAUSER', alias: [], tns: [] },
+      { id: 2, name: 'London Symphony Orchestra', alias: [], tns: ['伦敦交响乐团'] },
+      { id: 3, name: 'Billie Eilish', alias: [], tns: [] },
+    ],
+    album: 'What Was I Made For? (from "Barbie")',
+    durationMs: 224258,
+  });
+  assert.ok(
+    detectVersionPenalty(['What Was I Made For?'], ['Barbie The Album'], hauserCello, ['Billie Eilish']) >= 0.35
+  );
+  const ymoTrack = makeCandidate({
+    name: 'Rydeen',
+    artists: [{ id: 1, name: 'Yellow Magic Orchestra', alias: [], tns: [] }],
+    album: 'Solid State Survivor',
+  });
+  assert.equal(
+    detectVersionPenalty(['Rydeen'], ['Solid State Survivor'], ymoTrack, ['Yellow Magic Orchestra']),
+    0
+  );
+  const eloTrack = makeCandidate({
+    name: 'Mr. Blue Sky',
+    artists: [{ id: 1, name: 'Electric Light Orchestra', alias: [], tns: [] }],
+    album: 'Out of the Blue',
+  });
+  assert.equal(
+    detectVersionPenalty(['Mr. Blue Sky'], ['Out of the Blue'], eloTrack, ['Electric Light Orchestra']),
+    0
+  );
+  const berlinPhil = makeCandidate({
+    name: 'Symphony No. 9',
+    artists: [{ id: 1, name: 'Berlin Philharmonic', alias: [], tns: [] }],
+  });
+  assert.equal(
+    detectVersionPenalty(['Symphony No. 9'], ['Beethoven'], berlinPhil, ['Berlin Philharmonic']),
+    0
+  );
+
+  // End-to-end DAY6: rejects (English Version) and finds exact 0ms Korean original via Round 4 artist_fallback
+  const day6Res = await matchTrack(
+    makeTrack({
+      catalogId: null,
+      title: 'You Were Beautiful',
+      artist: 'DAY6',
+      album: 'Every DAY6 February - Single',
+      durationMs: 283160,
+    }),
+    {
+      neteaseSearch: async (keyword) => {
+        if (keyword === 'DAY6') {
+          return makeSearchRes([
+            makeCandidate({
+              id: 456175645,
+              name: '예뻤어',
+              tns: ['漂亮'],
+              artists: [{ id: 1, name: 'DAY6', alias: [], tns: ['데이식스'] }],
+              album: 'Every DAY6 February',
+              durationMs: 283160,
+            }),
+          ]);
+        }
+        return makeSearchRes([
+          makeCandidate({
+            id: 570304333,
+            name: 'You Were Beautiful (English Version)',
+            artists: [{ id: 1, name: 'DAY6', alias: [], tns: ['데이식스'] }],
+            album: 'THE BEST DAY',
+            durationMs: 284453,
+          }),
+        ]);
+      },
+    }
+  );
+  assert.equal(day6Res.status, 'matched');
+  assert.equal(day6Res.confidence, 'artist_duration');
+  assert.equal(day6Res.selected?.candidate.id, 456175645);
+});
+
+test('artist parenthetical alias splitting and capped mononymous prefix match Sia Furler without unlocking Gate 2/3', async () => {
+  assert.deepEqual(splitArtists('BTS (防弹少年团)'), ['BTS (防弹少年团)', 'BTS', '防弹少年团']);
+  assert.deepEqual(splitArtists('瑞葵(mizuki)'), ['瑞葵(mizuki)', '瑞葵', 'mizuki']);
+  assert.deepEqual(splitArtists('Artist (JP)'), ['Artist (JP)', 'Artist']);
+
+  assert.equal(bestArtistSimilarity(['Sia Furler'], ['Sia']), 0.75);
+  assert.equal(bestArtistSimilarity(['Adele Adkins'], ['Adele']), 0.75);
+  // Stopwords and 3-token names must NOT receive prefix rescue
+  assert.ok(bestArtistSimilarity(['King Gnu'], ['King']) < 0.75);
+  assert.ok(bestArtistSimilarity(['The 1975'], ['The']) < 0.75);
+  assert.ok(bestArtistSimilarity(['London Symphony Orchestra'], ['London']) < 0.75);
+
+  // Chandelier / Sia Furler matches Chandelier / Sia via Gate 1
+  const siaRes = await matchTrack(
+    makeTrack({
+      catalogId: null,
+      title: 'Chandelier',
+      artist: 'Sia Furler',
+      album: '1000 Forms of Fear',
+      durationMs: 216120,
+    }),
+    {
+      neteaseSearch: async () =>
+        makeSearchRes([
+          makeCandidate({
+            id: 28726580,
+            name: 'Chandelier',
+            artists: [{ id: 1, name: 'Sia', alias: [], tns: [] }],
+            album: '1000 Forms of Fear',
+            durationMs: 216293,
+          }),
+        ]),
+    }
+  );
+  assert.equal(siaRes.status, 'matched');
+  assert.equal(siaRes.confidence, 'strong');
+  assert.equal(siaRes.selected?.candidate.id, 28726580);
+
+  // Prefix cap (0.75 < 0.90) must NEVER unlock Gate 2 when title does not match
+  const noGate2 = await matchTrack(
+    makeTrack({
+      catalogId: null,
+      title: 'Totally Different Title',
+      artist: 'Sia Furler',
+      album: '1000 Forms of Fear',
+      durationMs: 216120,
+    }),
+    {
+      neteaseSearch: async () =>
+        makeSearchRes([
+          makeCandidate({
+            id: 28726581,
+            name: 'シャンデリア',
+            artists: [{ id: 1, name: 'Sia', alias: [], tns: [] }],
+            album: '1000 Forms of Fear',
+            durationMs: 216120,
+          }),
+        ]),
+    }
+  );
+  assert.equal(noGate2.status, 'unmatched');
+});
+
+test('Gate 2 blocks same-script same-album collisions and ambiguous same-album duration windows', async () => {
+  // Same-script same-album adjacent tracks (826ms apart, e.g. Abbey Road #3 vs #4) must NOT cross-match
+  const sameScriptAlbum = await matchTrack(
+    makeTrack({
+      catalogId: null,
+      title: "Maxwell's Silver Hammer (2019 Mix)",
+      artist: 'The Beatles',
+      album: 'Abbey Road (2019 Mix)',
+      durationMs: 207973,
+    }),
+    {
+      neteaseSearch: async () =>
+        makeSearchRes([
+          makeCandidate({
+            id: 1393545018,
+            name: 'Oh! Darling (2019 Mix)',
+            artists: [{ id: 1, name: 'The Beatles', alias: [], tns: [] }],
+            album: 'Abbey Road (2019 Mix)',
+            durationMs: 207147,
+          }),
+        ]),
+    }
+  );
+  assert.equal(sameScriptAlbum.status, 'unmatched');
+
+  // Even with cross-script title, two distinct songs within 1500ms on the same album must NOT trigger Gate 2
+  const ambiguousAlbum = await matchTrack(
+    makeTrack({
+      catalogId: null,
+      title: 'Missing Track',
+      artist: '米津玄師',
+      album: 'BOOTLEG',
+      durationMs: 243336,
+    }),
+    {
+      neteaseSearch: async () =>
+        makeSearchRes([
+          makeCandidate({
+            id: 512359194,
+            name: '飛燕',
+            artists: [{ id: 1, name: '米津玄師', alias: [], tns: [] }],
+            album: 'BOOTLEG',
+            durationMs: 243339,
+          }),
+          makeCandidate({
+            id: 512359195,
+            name: '砂の惑星',
+            artists: [{ id: 1, name: '米津玄師', alias: [], tns: [] }],
+            album: 'BOOTLEG',
+            durationMs: 244000,
+          }),
+        ]),
+    }
+  );
+  assert.equal(ambiguousAlbum.status, 'unmatched');
 });
