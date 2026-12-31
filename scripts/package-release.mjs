@@ -18,10 +18,12 @@ async function main() {
     stdio: 'inherit',
   });
 
-  const bundleName = `${pkg.name}-v${pkg.version}`;
+  // Fixed inner directory name lets users overwrite an existing unpacked install in place
+  // without changing the Edge extension path or HKCU Native Messaging host path.
+  const bundleDirName = pkg.name;
   const stageRoot = path.join(TMP_DIR, 'release-stage');
-  const bundleDir = path.join(stageRoot, bundleName);
-  const zipPath = path.join(TMP_DIR, `${bundleName}-win-edge.zip`);
+  const bundleDir = path.join(stageRoot, bundleDirName);
+  const zipPath = path.join(TMP_DIR, `${pkg.name}-v${pkg.version}-win-edge.zip`);
 
   await fs.rm(stageRoot, { recursive: true, force: true });
   await fs.rm(zipPath, { force: true });

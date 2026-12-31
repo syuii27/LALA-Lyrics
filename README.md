@@ -27,10 +27,16 @@
 
 ### 方式一：直接下载发布包（推荐，无需 Node.js）
 
-1. 前往 GitHub Releases 下载并解压最新 `lala-lyrics-v*-win-edge.zip`。
+1. 前往 GitHub Releases 下载最新 `lala-lyrics-v*-win-edge.zip`，将其中的 `lala-lyrics` 文件夹解压到固定位置。
 2. 在 Edge 打开 `edge://extensions/`，开启“开发人员模式”。
 3. 点击“加载解压缩的扩展”，选择解压目录中的 `dist/` 文件夹。
 4. 打开 `https://music.apple.com/` 播放曲目，点击页面右下角“歌词”即可使用画中画模式。
+
+### 升级旧版本（发布包）
+
+1. 下载新版 `lala-lyrics-v*-win-edge.zip`，将其中的 `lala-lyrics` 文件夹直接覆盖到原解压位置（不会覆盖本机已生成的 `dist/native/`，无需更改 Edge 扩展路径）。
+2. 在 `edge://extensions/` 点击该扩展的刷新图标即可生效。
+3. 仅当新版发布说明注明更新了原生透明端时，再重新运行一次 `scripts\install-native-host.ps1`。
 
 ### 方式二：从源码构建
 
