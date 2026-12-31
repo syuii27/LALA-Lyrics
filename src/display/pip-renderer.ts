@@ -122,11 +122,11 @@ const PIP_STYLES = `
     display: none !important;
   }
   :lang(ja) {
-    font-family: "Yu Gothic", "Meiryo", "Segoe UI", system-ui, sans-serif;
+    font-family: "Yu Gothic UI", "Yu Gothic", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
     word-break: auto-phrase;
   }
   :lang(ko) {
-    font-family: "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
+    font-family: "Malgun Gothic", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
   }
   :lang(zh-CN) {
     font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;

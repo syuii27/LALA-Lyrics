@@ -530,6 +530,9 @@ namespace AmLyricsNativeOverlay
         private readonly byte[] _gammaLut = BuildGammaLut(0.76);
 
         private readonly Dictionary<string, Font> _fontCache = new Dictionary<string, Font>(StringComparer.Ordinal);
+        private string _uiFontFamily = "Microsoft YaHei";
+        private string _jaFontFamily = "Yu Gothic UI";
+        private string _koFontFamily = "Malgun Gothic";
         private StringFormat _centerFmt;
         private StringFormat _measureFmt;
         private byte[] _cachedUnlockedPlate;
@@ -563,6 +566,7 @@ namespace AmLyricsNativeOverlay
             _stdout = Console.OpenStandardOutput();
 
             InitStringFormats();
+            InitFontFamilies();
 
             _wndProcKeepAlive = WndProc;
             IntPtr hInstance = Native.GetModuleHandle(null);
@@ -1358,11 +1362,77 @@ namespace AmLyricsNativeOverlay
             return Native.DefWindowProc(hWnd, msg, wParam, lParam);
         }
 
-        private static string SelectOrigFontFamily(string lang)
+        // Prefer Windows 10/11 base UI fonts that carry system FontLink\SystemLink chains:
+        // "Yu Gothic" lacks a FontLink entry and falls back to serif SimSun on Simplified Chinese glyphs,
+        // while "Meiryo" is an optional Japanese Supplemental Font absent on most non-JP installations.
+        private void InitFontFamilies()
         {
-            if (lang == "ja") return "Yu Gothic";
-            if (lang == "ko") return "Malgun Gothic";
-            return "Microsoft YaHei";
+            try
+            {
+                var installed = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                using (var ifc = new InstalledFontCollection())
+                {
+                    FontFamily[] families = ifc.Families;
+                    for (int i = 0; i < families.Length; i++)
+                    {
+                        FontFamily ff = families[i];
+                        if (ff == null) continue;
+                        try
+                        {
+                            // Query en-US (0x0409) in addition to ff.Name so localized OS UI languages
+                            // (e.g. zh-CN "微软雅黑" or ko-KR "맑은 고딕") still match canonical English names.
+                            string enName = ff.GetName(0x0409);
+                            if (!string.IsNullOrEmpty(enName))
+                            {
+                                installed[enName] = true;
+                            }
+                            if (!string.IsNullOrEmpty(ff.Name))
+                            {
+                                installed[ff.Name] = true;
+                            }
+                        }
+                        finally
+                        {
+                            ff.Dispose();
+                        }
+                    }
+                }
+                _uiFontFamily = PickInstalledFont(
+                    installed,
+                    new string[] { "Microsoft YaHei", "Microsoft YaHei UI", "Segoe UI" },
+                    "Microsoft YaHei");
+                _jaFontFamily = PickInstalledFont(
+                    installed,
+                    new string[] { "Yu Gothic UI", "Microsoft YaHei", "Microsoft YaHei UI", "Segoe UI" },
+                    _uiFontFamily);
+                _koFontFamily = PickInstalledFont(
+                    installed,
+                    new string[] { "Malgun Gothic", "Microsoft YaHei", "Microsoft YaHei UI", "Segoe UI" },
+                    _uiFontFamily);
+            }
+            catch
+            {
+                // Keep pre-initialized Windows 10/11 defaults if font enumeration fails.
+            }
+        }
+
+        private static string PickInstalledFont(Dictionary<string, bool> installed, string[] candidates, string fallback)
+        {
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (installed.ContainsKey(candidates[i]))
+                {
+                    return candidates[i];
+                }
+            }
+            return fallback;
+        }
+
+        private string SelectOrigFontFamily(string lang)
+        {
+            if (lang == "ja") return _jaFontFamily;
+            if (lang == "ko") return _koFontFamily;
+            return _uiFontFamily;
         }
 
         private Font PickFittingFont(Graphics g, string text, string family, float basePx, float minPx, FontStyle style, float maxWidth)
@@ -1461,14 +1531,14 @@ namespace AmLyricsNativeOverlay
                         float baseOrigPx = (isStatus ? 18.0f : 27.0f) * scale;
                         float minOrigPx = (isStatus ? 14.0f : 19.5f) * scale;
                         FontStyle origStyle = isStatus ? FontStyle.Regular : FontStyle.Bold;
-                        string family = isStatus ? "Microsoft YaHei" : SelectOrigFontFamily(_state.Lang);
+                        string family = isStatus ? _uiFontFamily : SelectOrigFontFamily(_state.Lang);
                         Font f1 = PickFittingFont(g, line1, family, baseOrigPx, minOrigPx, origStyle, contentW);
 
                         if (!string.IsNullOrEmpty(line2))
                         {
                             float baseTransPx = 19.5f * scale;
                             float minTransPx = 15.0f * scale;
-                            Font f2 = PickFittingFont(g, line2, "Microsoft YaHei", baseTransPx, minTransPx, FontStyle.Regular, contentW);
+                            Font f2 = PickFittingFont(g, line2, _uiFontFamily, baseTransPx, minTransPx, FontStyle.Regular, contentW);
 
                             float centerSpacing = f1.Size * 0.56f + f2.Size * 0.54f + ScalePx(9);
                             // Keep vertical text anchors invariant across locked/unlocked toggles so lyrics never jump.
@@ -1882,8 +1952,8 @@ namespace AmLyricsNativeOverlay
                 _lockBtnRect = new Rectangle(_closeBtnRect.Left - gap - lockW, topY, lockW, btnH);
                 _resetBtnRect = new Rectangle(_lockBtnRect.Left - gap - resetW, topY, resetW, btnH);
 
-                Font btnFont = GetCachedFont("Microsoft YaHei", 11.5f * scale, FontStyle.Regular);
-                Font hintFont = GetCachedFont("Microsoft YaHei", 10.5f * scale, FontStyle.Regular);
+                Font btnFont = GetCachedFont(_uiFontFamily, 11.5f * scale, FontStyle.Regular);
+                Font hintFont = GetCachedFont(_uiFontFamily, 10.5f * scale, FontStyle.Regular);
 
                 using (var ghostFill = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
                 using (var btnText = new SolidBrush(Color.FromArgb(212, 236, 238, 242)))
