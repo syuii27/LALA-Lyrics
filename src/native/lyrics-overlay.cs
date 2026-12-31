@@ -493,7 +493,7 @@ namespace AmLyricsNativeOverlay
     {
         private const int BASE_WIDTH_DIP = 920;
         private const int BASE_HEIGHT_DIP = 124;
-        private const double DEFAULT_CENTER_Y_RATIO = 0.165;
+        private const double DEFAULT_CENTER_Y_RATIO = 0.110;
         private const double MAX_MONITOR_WIDTH_RATIO = 0.56;
         private const int CENTER_SNAP_DIP = 18;
         private const byte LOCKED_OPACITY_ALPHA = 217; // ~85% opacity when click-through locked; 255 when unlocked for dragging.
