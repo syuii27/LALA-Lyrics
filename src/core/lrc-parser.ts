@@ -12,8 +12,12 @@ const METADATA_TAG_RE = /^\s*\[(ar|ti|al|by|offset)\s*:\s*([^\]]*)\]\s*$/i;
 const SIGNED_INT_RE = /^[+-]?\d+$/;
 export const INSTRUMENTAL_TEXT_RE = /纯音乐，请欣赏|没有填词的纯音乐/;
 const TRANSLATION_PLACEHOLDER_RE = /^\/+$/;
-const CREDIT_LINE_RE =
-  /^(?:作词|作曲|词曲|编曲|演唱|歌手|原唱|制作人|混音师?|母带(?:处理)?|录音师?|和声|和音|人声|钢琴|演奏|吉他|贝斯|鼓|弦乐|监制|出品|统筹|发行|企划|词|曲|翻译|译词|lyricist|lyrics|composer|arranger|producer|vocal|piano)\s*[:：]/i;
+const CREDIT_ROLE_TOKEN =
+  '(?:作[词詞]|作曲|[词詞]曲[编編]?|[编編]曲|演唱|歌手|原唱|[制製]作人?|混音[师師]?|母[带帶](?:[处處]理)?|[录錄]音[师師]?|和[声聲]|和音|人[声聲]|[钢鋼]琴|演奏|吉他|[贝貝]斯|鼓|弦[乐樂]|[监監][制製]|出品|[统統][筹籌]|[发發]行|企[划劃]|[词詞]|曲|翻[译譯]|[译譯][词詞]|lyricist|lyrics|composer|arranger|producer|vocal|piano)';
+const CREDIT_LINE_RE = new RegExp(
+  `^${CREDIT_ROLE_TOKEN}(?:\\s*[/&、·,]\\s*${CREDIT_ROLE_TOKEN})*\\s*[:：]`,
+  'i'
+);
 
 const DURATION_OVERFLOW_GRACE_MS = 15_000;
 const LONG_TRACK_STUB_THRESHOLD_MS = 60_000;
@@ -231,6 +235,20 @@ function mergeTranslationsByTimestamp(
   return result;
 }
 
+// Strip only contiguous leading/trailing credit entries so legacy "[00:00.00] 作词 : ..." headers
+// behave consistently with NetEase JSON credit lines without risking mid-song lyric deletions.
+function stripEdgeCreditEntries(entries: ShiftedTimedEntry[]): ShiftedTimedEntry[] {
+  let start = 0;
+  while (start < entries.length && isCreditOnlyLine(entries[start].text)) {
+    start += 1;
+  }
+  let end = entries.length;
+  while (end > start && isCreditOnlyLine(entries[end - 1].text)) {
+    end -= 1;
+  }
+  return start === 0 && end === entries.length ? entries : entries.slice(start, end);
+}
+
 /**
  * Parse and align NetEase original LRC and tlyric translation by timestamp (never by line index).
  * If tlyric omits an explicit [offset:] tag, it inherits the original LRC offset so aligned lines stay paired.
@@ -249,7 +267,7 @@ export function parseLrcTrack(
     ? transStream.offsetMs
     : effectiveOrigOffset;
 
-  const sortedOrig = shiftAndSort(origStream.entries, effectiveOrigOffset);
+  const sortedOrig = stripEdgeCreditEntries(shiftAndSort(origStream.entries, effectiveOrigOffset));
   const sortedTrans = shiftAndSort(transStream.entries, effectiveTransOffset);
   const matchedTrans = mergeTranslationsByTimestamp(sortedOrig, sortedTrans, toleranceMs);
 

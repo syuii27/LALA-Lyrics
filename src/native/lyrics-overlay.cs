@@ -531,7 +531,7 @@ namespace AmLyricsNativeOverlay
 
         private readonly Dictionary<string, Font> _fontCache = new Dictionary<string, Font>(StringComparer.Ordinal);
         private string _uiFontFamily = "Microsoft YaHei";
-        private string _jaFontFamily = "Yu Gothic UI";
+        private string _jaFontFamily = "Yu Gothic";
         private string _koFontFamily = "Malgun Gothic";
         private StringFormat _centerFmt;
         private StringFormat _measureFmt;
@@ -1362,9 +1362,8 @@ namespace AmLyricsNativeOverlay
             return Native.DefWindowProc(hWnd, msg, wParam, lParam);
         }
 
-        // Prefer Windows 10/11 base UI fonts that carry system FontLink\SystemLink chains:
-        // "Yu Gothic" lacks a FontLink entry and falls back to serif SimSun on Simplified Chinese glyphs,
-        // while "Meiryo" is an optional Japanese Supplemental Font absent on most non-JP installations.
+        // Resolve Windows 10/11 base CJK fonts once at startup (avoiding optional Supplemental Fonts
+        // like Meiryo that are absent on most non-JP machines) so missing fonts never degrade to MS Sans Serif.
         private void InitFontFamilies()
         {
             try
@@ -1403,7 +1402,7 @@ namespace AmLyricsNativeOverlay
                     "Microsoft YaHei");
                 _jaFontFamily = PickInstalledFont(
                     installed,
-                    new string[] { "Yu Gothic UI", "Microsoft YaHei", "Microsoft YaHei UI", "Segoe UI" },
+                    new string[] { "Yu Gothic", "Yu Gothic UI", "Microsoft YaHei", "Microsoft YaHei UI", "Segoe UI" },
                     _uiFontFamily);
                 _koFontFamily = PickInstalledFont(
                     installed,

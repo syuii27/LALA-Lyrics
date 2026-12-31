@@ -209,20 +209,26 @@ test('parseLrcTrack and evaluateLyricQuality classify instrumental, empty stubs,
   );
   assert.equal(evaluateLyricQuality(clampedOffset, 200_000).tier, 'empty');
 
-  // Credit-only translation does not flip hasTranslation to true; vocal line beats credit line at [00:00.00]
+  // Credit-only translation does not flip hasTranslation to true; leading credit is stripped cleanly
   const creditTransOnly = parseLrcTrack(
     '[00:00.00]作词 : Author\n[00:10.00]Vocal 1\n[01:00.00]Vocal 2\n[02:00.00]Vocal 3',
     '[00:00.00]翻译 : Trans'
   );
   assert.equal(creditTransOnly.hasTranslation, false);
+  assert.equal(creditTransOnly.lines.length, 3);
+  assert.equal(creditTransOnly.lines[0].text, 'Vocal 1');
   assert.equal(evaluateLyricQuality(creditTransOnly, 200_000).tier, 'original_coherent');
 
   const sameZeroCreditAndVocal = parseLrcTrack(
     '[00:00.00]作词 : Author\n[00:00.00]Opening vocal\n[01:00.00]Second line\n[02:00.00]Third line',
     '[00:00.00]开场首句译文'
   );
-  assert.equal(sameZeroCreditAndVocal.lines[0].translation, null);
-  assert.equal(sameZeroCreditAndVocal.lines[1].translation, '开场首句译文');
+  assert.equal(sameZeroCreditAndVocal.lines.length, 3);
+  assert.deepEqual(sameZeroCreditAndVocal.lines[0], {
+    timeMs: 0,
+    text: 'Opening vocal',
+    translation: '开场首句译文',
+  });
   assert.equal(sameZeroCreditAndVocal.hasTranslation, true);
 
   // Extended NetEase credit prefixes (词曲/演唱/原唱/钢琴/演奏) preserve instrumental classification
@@ -233,4 +239,49 @@ test('parseLrcTrack and evaluateLyricQuality classify instrumental, empty stubs,
   );
   assert.equal(extCreditInst.isInstrumental, true);
   assert.deepEqual(extCreditInst.lines, []);
+});
+
+test('parseLrcTrack strips leading and trailing credit blocks without deleting mid-song lyrics or stealing translations', () => {
+  const lrc = [
+    '[00:00.00]作词 : Author',
+    '[00:01.00]词/曲 : Author',
+    '[00:02.00]編曲 : Arranger',
+    '[00:03.00]制作 : Producer',
+    '[00:15.00]First vocal line',
+    '[01:10.00]Vocal: mid-song spoken line',
+    '[02:20.00]Last vocal line',
+    '[03:40.00]混音 : Mixer',
+    '[03:41.00]母带处理 : Mastering',
+  ].join('\n');
+  const tlyric = [
+    '[00:15.00]第一句译文',
+    '[02:20.00]最后一句译文',
+  ].join('\n');
+
+  const parsed = parseLrcTrack(lrc, tlyric);
+  assert.deepEqual(
+    parsed.lines.map((l) => l.text),
+    ['First vocal line', 'Vocal: mid-song spoken line', 'Last vocal line']
+  );
+  assert.equal(parsed.lines[0].translation, '第一句译文');
+  assert.equal(parsed.lines[2].translation, '最后一句译文');
+
+  // Stripping leading credit before alignment prevents a [00:00.00] credit from stealing a [00:00.01] vocal translation.
+  const nearZero = parseLrcTrack(
+    '[00:00.00]作词 : Author\n[00:00.04]Opening vocal',
+    '[00:00.01]开场译文'
+  );
+  assert.equal(nearZero.lines.length, 1);
+  assert.deepEqual(nearZero.lines[0], {
+    timeMs: 40,
+    text: 'Opening vocal',
+    translation: '开场译文',
+  });
+
+  // Non-colon leading lines containing credit-like words are never stripped.
+  const nonColon = parseLrcTrack('[00:05.00]词曲很好听\n[00:15.00]第二句');
+  assert.deepEqual(
+    nonColon.lines.map((l) => l.text),
+    ['词曲很好听', '第二句']
+  );
 });
